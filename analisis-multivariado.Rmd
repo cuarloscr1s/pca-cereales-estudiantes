@@ -1,0 +1,1576 @@
+---
+title: 'Análisis Multivariado: Práctica 1'
+author: "Carlos Alberto Crispin Montes y Paulina Alba Pérez"
+date: "`r Sys.Date()`"
+output:
+  bookdown::pdf_document2:
+    latex_engine: xelatex
+    toc: false
+    number_sections: false
+  bookdown::word_document2:
+    toc: false
+header-includes:
+- "\\usepackage[spanish, es-tabla]{babel}"
+- \usepackage{float}
+fontsize: 11pt
+geometry: margin=2.5cm
+---
+
+```{r librerias, include=FALSE}
+library(ggrepel)
+library(kableExtra)
+library(aplpack)
+library(tidyverse)
+library(knitr)
+library(corrplot)
+```
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.crop = FALSE,
+  fig.pos = "H"
+)
+```
+
+
+# Obtener las componentes principales de la información cereales.csv y student-score.csv. *Usar únicamente valores numéricos:*
+
+
+```{r bases_datos, include=FALSE, echo=FALSE}
+
+cereal  <- read.csv("Cereals.csv", fileEncoding = "UTF-8-BOM")
+student <- read.csv("student-scores.csv")
+
+dim(cereal)    # 77 16
+dim(student)   # 2000 17
+
+str(cereal)
+
+str(student)
+```
+
+# - Parte 1: Empezamos con la base de datos de `Cereals.csv`
+
+# Cereales (Cereals.csv): 
+
+La base contiene `r nrow(cereal)` marcas de cereales y `r ncol(cereal)` variables (columnas). Contiene información del fabricante, información nutricional por porción, el tipo de cereal, ubicación en el anaquel, calificación (rating), etc. En la Tabla \@ref(tab:tabla-cereal) se muestra una descripción de las 16 variables.
+
+```{r tabla-cereal, echo=FALSE}
+
+tabla_cereal <- data.frame(
+  Variable = names(cereal),
+  Tipo_R   = sapply(cereal, class),
+  Descripcion = c(
+    "Nombre del cereal",
+    "Fabricante (A, G, K, N, P, Q, R)",
+    "Tipo: C = frío, H = caliente",
+    "Calorías por porción (kcal)",
+    "Proteína (g)",
+    "Grasa (g)",
+    "Sodio (mg)",
+    "Fibra (g)",
+    "Carbohidratos complejos (g)",
+    "Azúcares (g)",
+    "Potasio (mg)",
+    "Vitaminas (% ingesta diaria recomendada)",
+    "Anaquel de exhibición (1, 2, 3)",
+    "Peso por porción (oz)",
+    "Tazas por porción",
+    "Calificación del cereal"
+  ),
+  Clasificacion = c(
+    "Identificador", "Cualitativa nominal", "Cualitativa nominal",
+    rep("Cuantitativa continua", 8),
+    "Cuantitativa (3 niveles)", "Cualitativa ordinal",
+    rep("Cuantitativa continua", 3)
+  ),
+  row.names = NULL
+)
+
+
+filas_num <- grep("Cuantitativa", tabla_cereal$Clasificacion) #clasificamos las numéricas
+
+kable(tabla_cereal, booktabs = TRUE,
+      col.names = c("Variable", "Tipo en R", "Descripción", "Clasificación"),
+      caption = "Variables de la base Cereals. En verde, las variables numéricas que se usan en el análisis.") |>
+  kable_styling(latex_options = c("hold_position", "scale_down")) |>
+  row_spec(filas_num, background = "#DFF0E0")
+```
+
+\newpage{}
+
+**Notas:**
+
+* `calories`, `protein`, `fat`, `sodium`, `sugars` y `potass` vienen como enteros. Aun así miden magnitudes continuas que se reportan redondeadas, por eso las clasifico como continuas.
+
+* `shelf` es numérica en el archivo, pero los valores 1, 2 y 3 solo indican una posición. Una “distancia” entre anaqueles no tiene sentido, así que es cualitativa.
+
+* `vitamins` es numérica, pero en la práctica tiene tres niveles: 63 cereales tienen 25, 8 tienen 0 y 6 tienen 100.
+
+Resumen: 12 variables numéricas y 4 no numéricas (`name`, `mfr`, `type`, `shelf`).
+
+
+# - Estadísticas descriptivas PARTE 1 Cereales (Cereals.csv): 
+
+
+Para cada una de las 12 variables numéricas calculamos medidas de tendencia central (media y mediana), de dispersión (desviación estándar y coeficiente de variación), de posición (mínimo, cuartiles y máximo) y de forma (asimetría y   curtosis). Los resultados se muestran en la Tabla \@ref(tab:desc-cereal).
+
+
+```{r desc-cereal}
+vars_cereal <- c("calories", "protein", "fat", "sodium", "fiber", "carbo",
+                 "sugars", "potass", "vitamins", "weight", "cups", "rating")
+cereal_num <- cereal[, vars_cereal]
+
+desc_cereal <- psych::describe(cereal_num, quant = c(.25, .75))
+desc_cereal$cv <- 100 * desc_cereal$sd / desc_cereal$mean   # coeficiente de variación en %
+desc_cereal <- desc_cereal[, c("n", "mean", "sd", "cv", "min", "Q0.25", "median",
+                               "Q0.75", "max", "skew", "kurtosis")]
+
+kable(desc_cereal, digits = 2, booktabs = TRUE, linesep = "",
+      col.names = c("n", "Media", "D.E.", "CV (%)", "Mín", "Q1", "Mediana",
+                    "Q3", "Máx", "Asim.", "Curt."),
+      caption = "Estadísticas descriptivas de las variables numéricas de Cereals. La curtosis es el exceso de curtosis (0 para la normal).") |>
+  kable_styling(latex_options = c("hold_position", "scale_down"))
+```
+
+
+
+A continuación (Figura \@ref(fig:hist-cereal)) mostramos los histogramas de frecuencias de cada variable numérica, para poder observar la forma de su distribución.
+
+```{r hist-cereal, fig.cap="Histogramas de las variables numéricas de Cereals", fig.width=6.5, fig.height=8.4, out.width="100%", fig.align="center"}
+# Tamaño pensado para ocupar la página completa: el área de texto
+# (carta, márgenes de 2.5 cm) mide ~6.5 x 9 in; se dejan ~0.6 in al pie de figura.
+
+# Ancho de barra elegido según los valores que toma cada variable
+anchos <- c(calories = 10, protein = 1, fat = 1, sodium = 25,
+            fiber = 1, carbo = 1, sugars = 1, potass = 25,
+            vitamins = 25, weight = 0.25, cups = 0.25, rating = 5)
+
+# El factor mantiene el orden de la tabla de descriptivas (si no, facet_wrap ordena alfabéticamente)
+cereal_largo <- cereal_num |>
+  pivot_longer(everything(), names_to = "variable", values_to = "valor") |>
+  mutate(variable = factor(variable, levels = vars_cereal))
+
+ggplot(cereal_largo, aes(x = valor)) +
+  lapply(names(anchos), function(v)
+    geom_histogram(data = cereal_largo[cereal_largo$variable == v, ],
+                   binwidth = anchos[[v]], center = 0, na.rm = TRUE,
+                   fill = "#1874CD", color = "white")) +
+  facet_wrap(~ variable, scales = "free", ncol = 3) +   # 4 filas x 3 columnas
+  scale_y_continuous(breaks = scales::breaks_pretty(),
+                     expand = expansion(mult = c(0, 0.05))) +
+  labs(x = NULL, y = "Frecuencia") +
+  theme_minimal(base_size = 12) +
+  theme(strip.text = element_text(face = "bold", size = 12),
+        panel.grid.minor = element_blank(),
+        panel.spacing = unit(1, "lines"))
+```
+
+## Lo que podemos notar en los histogramas:
+
+* `calories`: Se concentra alrededor de 110, con valores extremos cerca de `r min(cereal$calories)` y `r max(cereal$calories)`. Es unimodal y aproximadamente simétrica: la media (`r round(mean(cereal$calories), 2)`) y la mediana (`r median(cereal$calories)`) son cercanas. A simple vista parece una campana, pero tal vez no sea normal debido a la concentración de los datos en el centro y tiene colas aparentemente más pesadas (Coincide con el exceso de curtosis de 2.01). Para confirmar esto necesitamos una prueba de bondad de ajuste.
+
+* `fiber` y `potass`: Podemos observar un claro sesgo a la derecha. Lo cual nos lleva a inferir que la mayoría de los cereales tiene poca fibra y poco potasio y solo unos cuantos tienen mucho. Tienen formas muy similares.
+
+* `sodium`: Contamos con 9 cereales (12 %) con 0mg de sodio. Podría parecer un grupo separado del resto pero no es tan grande.
+
+* `vitamins`: Existen pocos valores posibles. `r sum(cereal$vitamins == 25)` de 77 cereales aportan el 25% de las vitaminas requeridas, pero los valores 0 y 100 le dan una D.E. de `r round(sd(cereal$vitamins), 2)` (CV de `r round(100 * sd(cereal$vitamins) / mean(cereal$vitamins), 1)`%). Es la 3ra varianza más grande de la base.
+
+
+```{r de-cv-weight, include=FALSE}
+de_w <- round(sd(cereal$weight), 3)
+cv_w <- round(100 * sd(cereal$weight) / mean(cereal$weight), 1)   # en %
+```
+
+* `weight`: Tiene muy poca variabilidad; `r sum(cereal$weight == 1)` de 77 cereales pesan 1 oz. Su D.E. es `r de_w` y su coeficiente de variación es `r cv_w`%, lo que nos confirma la poca variabilidad.
+
+* `protein`, `fat`: Son casi discretas, con pocos valores posibles.
+
+* `cups`: esta variable describe el tamaño de la porción medido en tazas.
+   + Un cereal con `cups` = 0.33, tiene porciones chicas (1/3 de taza)
+   + Uno con `cups` = 1.5 tiene porciones 1 + 1/2 taza.
+   + __P. ej.: Chachitos es un cereal con mucho volumen a comparación de Kellogg's.__
+   
+   
+* `carbo`, `rating`: Son las más "regulares". `rating` está ligeramente sesgada a la derecha y con un outlier separado del resto (El outlier es `All-Bran with Extra Fiber` [93.7, contra 74.5 del siguiente].), y `carbo` se ve más simétrica, aunque con varios picos y una concentración de datos del lado derecho.
+
+
+```{r tabla-caras}
+orden_caras <- c("calories", "sodium", "fat", "protein", "carbo", "rating",
+                 "sugars", "fiber", "potass", "cups", "weight", "vitamins")
+
+rasgos <- c("Altura de la cara", "Ancho de la cara", "Forma de la cara",
+            "Altura de la boca", "Ancho de la boca", "Curvatura de la sonrisa",
+            "Altura de los ojos", "Ancho de los ojos", "Altura del cabello",
+            "Ancho del cabello", "Estilo del cabello", "Altura de la nariz")
+
+# Tabla en dos bloques de columnas (6 filas) para que quepa en la página después del texto
+asignacion <- data.frame(Variable = orden_caras, Rasgo = rasgos)
+kable(cbind(asignacion[1:6, ], asignacion[7:12, ]), booktabs = TRUE, linesep = "",
+      row.names = FALSE,
+      col.names = c("Variable", "Rasgo", "Variable", "Rasgo"),
+      caption = "Asignación de variables a rasgos en las caras de Chernoff") |>
+  kable_styling(latex_options = "HOLD_position") |>   # [H]: la tabla se queda justo después del texto
+  column_spec(2, border_right = TRUE)
+```
+
+```{r caras-cereal, fig.width=7, fig.height=9, out.width="100%", fig.align="center", fig.cap="Caras de Chernoff de los cereales (se omiten los 3 cereales con datos faltantes)"}
+completos <- complete.cases(cereal_num)
+nombres   <- stringr::str_wrap(gsub("_", " ", cereal$name[completos]), width = 16)
+
+par(mar = c(0, 0, 0, 0))   # quita márgenes alrededor de la figura
+
+faces(cereal_num[completos, orden_caras],
+      face.type = 1, nrow.plot = 11, ncol.plot = 7,
+      labels = nombres, print.info = FALSE, cex = 0.9)
+```
+
+La Figura \@ref(fig:caras-cereal) presenta las `caras de Chernoff` de los cereales,
+en las que las variables numéricas se representan mediante diferentes
+características faciales (como se puede ver en la Tabla \@ref(tab:tabla-caras)). Se observa una diversidad de formas y
+expresiones, lo que permite identificar similitudes y diferencias entre
+los perfiles multivariantes de los productos.
+
+En `Las caras de Chernoff` el color sí significa algo: el color de la cara sale del promedio de la altura y ancho, es decir `calories` y `sodium` con una escala de calor (`heat.colors`). Rojo indica valores bajos. Por eso `Puffed Rice` y `Puffed Wheat` (50kcal, 0 sodio) salen rojizos.
+
+Algunos cereales, como `Corn Chex`, `Corn Flakes` y `Crispix`, presentan
+rostros relativamente similares, lo que sugiere semejanzas en las
+características analizadas. Por otra parte, `Puffed Rice`, `Puffed Wheat` y
+algunos cereales de `Shredded Wheat` muestran rostros visualmente
+diferenciados respecto a buena parte del conjunto, particularmente por
+su coloración rojiza y sus expresiones faciales.
+
+
+```{r andrews-cereal, fig.width=8, fig.height=5, out.width="90%", fig.align="center", fig.cap="Curvas de Andrews de los cereales (variables estandarizadas; se omiten los 3 cereales con datos faltantes). Se resaltan los 5 cereales más alejados del centro."}
+orden <- c("calories", "sodium", "fat", "protein", "carbo", "rating",
+           "sugars", "fiber", "potass", "cups", "weight", "vitamins")
+
+completos <- complete.cases(cereal_num)
+Z <- scale(cereal_num[completos, orden])        # estandarizamos solo para graficar
+nombres <- gsub("_", " ", cereal$name[completos])
+
+tt <- seq(-pi, pi, length.out = 200)
+p  <- ncol(Z)
+B  <- sapply(1:p, function(j) {                 # base: 1/sqrt(2), sin t, cos t, sin 2t, ...
+  if (j == 1) return(rep(1 / sqrt(2), length(tt)))
+  k <- j %/% 2
+  if (j %% 2 == 0) sin(k * tt) else cos(k * tt)
+})
+
+curvas <- Z %*% t(B)                            # filas = cereales, columnas = valores de t
+
+andrews_df <- data.frame(cereal = rep(nombres, times = length(tt)),
+                         t      = rep(tt, each = nrow(Z)),
+                         f      = as.vector(curvas))
+
+# Los 5 cereales más lejanos al centro (mayor norma de z)
+destacados <- nombres[order(sqrt(rowSums(Z^2)), decreasing = TRUE)[1:5]]
+andrews_df$grupo <- ifelse(andrews_df$cereal %in% destacados, andrews_df$cereal, "Resto")
+
+ggplot(andrews_df, aes(t, f, group = cereal)) +
+  geom_line(data = andrews_df[andrews_df$grupo == "Resto", ],
+            color = "grey75", linewidth = 0.3) +
+  geom_line(data = andrews_df[andrews_df$grupo != "Resto", ],
+            aes(color = grupo), linewidth = 0.8) +
+  labs(x = "t", y = "f(t)", color = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+La Figura \@ref(fig:andrews-cereal) presenta las curvas de Andrews correspondientes a los cereales, construidas a partir de doce variables numéricas estandarizadas. Se observa una importante superposición entre las curvas grises, lo que sugiere que existen similitudes entre algunos perfiles nutricionales, aunque también se aprecia una considerable variabilidad en el conjunto de datos.
+
+Se destacan cinco cereales: `100% Bran`, `All-Bran`, `All-Bran with Extra Fiber`, `Puffed Rice` y `Puffed Wheat`. Estos fueron seleccionados por presentar las mayores distancias euclídeas respecto al centro de los datos estandarizados, por lo que constituyen los perfiles nutricionales globalmente más diferenciados de la muestra. Sus curvas muestran oscilaciones de distinta amplitud y trayectorias que se separan del patrón seguido por las curvas grises. En particular, `All-Bran with Extra Fiber` presenta una desviación visualmente pronunciada en una región central de la curva.
+
+```{r estrellas-cereal, fig.width=7, fig.height=9.5, out.width="100%", fig.align="center", fig.cap="Gráficas de estrellas de los cereales (variables normalizadas a [0, 1]; se omiten los 3 cereales con datos faltantes)"}
+completos <- complete.cases(cereal_num)
+X <- cereal_num[completos, orden_caras]
+rownames(X) <- stringr::str_wrap(gsub("_", " ", cereal$name[completos]), width = 16)
+
+stars(X, scale = TRUE, full = TRUE, draw.segments = TRUE,
+      col.segments = hcl.colors(ncol(X), "Set 3"),
+      nrow = 11, ncol = 7, len = 0.9, cex = 0.55, flip.labels = FALSE,
+      key.loc = c(13.65, 2.1), key.labels = orden_caras,
+      mar = c(0, 0, 0, 0))
+```
+
+La Figura \@ref(fig:estrellas-cereal) presenta las gráficas de estrellas de los cereales, construidas a partir de 12 variables nutricionales normalizadas al intervalo $[0,1]$. Se observa una diversidad de formas y tamaños, lo que evidencia diferencias en los perfiles multivariantes de los productos analizados. La longitud de los radios permite comparar los valores relativos de las variables, mientras que la forma general de cada estrella facilita la identificación visual de similitudes y diferencias entre cereales.
+
+Algunos productos presentan configuraciones relativamente similares, como `Corn Chex` y `Corn Flakes`, lo que sugiere posibles semejanzas en sus características nutricionales. Por otra parte, cereales como `All-Bran with Extra Fiber` muestran extensiones pronunciadas en determinadas dimensiones, compatibles con perfiles nutricionales particulares. En contraste, `Puffed Rice` y `Puffed Wheat` presentan estrellas pequeñas y menos pronunciadas en varias dimensiones, lo que indica valores normalizados bajos en parte de las variables analizadas.
+
+
+# Datos Faltantes
+
+<!-- datos faltantes edicion-pau -->
+
+```{r, results='hide'}
+library(kableExtra)
+
+# Cantidad de NA por variable
+colSums(is.na(cereal_num))
+
+# Total de valores faltantes
+sum(is.na(cereal_num))
+```
+
+```{r cereales-na}
+# Cereales que tienen al menos un NA
+# (una tabla por chunk: kable toma la etiqueta de referencia del nombre del chunk)
+kable(cereal[!complete.cases(cereal_num), c("name", "carbo", "sugars", "potass")],
+      caption = "Cereales con valores faltantes",
+      booktabs = TRUE,
+      row.names = FALSE) |>
+  kable_styling(latex_options = "hold_position")
+```
+
+```{r faltantes-var}
+#visualizacion de los 3 faltantes
+faltantes <- data.frame(
+  Variable = names(cereal_num),
+  Faltantes = colSums(is.na(cereal_num)),
+  Porcentaje = round(
+    100 * colMeans(is.na(cereal_num)), 2
+  )
+)
+faltantes <- faltantes[faltantes$Faltantes > 0, ]
+kable(faltantes,
+      caption = "Valores faltantes por variable",
+      booktabs = TRUE,
+      row.names = FALSE) |>
+  kable_styling(latex_options = "hold_position")
+
+# Variables con datos faltantes
+na_cereal <- c("carbo", "sugars", "potass")
+
+# Preparar los datos
+datos_na <- cereal_num |>
+  dplyr::select(all_of(na_cereal)) |>
+  pivot_longer(
+    everything(),
+    names_to = "Variable",
+    values_to = "Valor"
+  ) |>
+  mutate(Variable = factor(Variable, levels = na_cereal))
+```
+
+Se realizó una revisión de los valores faltantes en las doce variables numéricas de la base de datos Cereals, encontrándose un total de cuatro valores faltantes de las 924 entradas posibles, lo que representa aproximadamente el 0.43% de la información.
+
+Los valores faltantes se concentran en tres variables: carbo, con una observación faltante; sugars, con una; y potass, con dos. Estos valores corresponden a tres cereales: Almond Delight, Cream of Wheat (Quick) y Quaker Oatmeal.
+
+```{r hist-noimput, fig.height=3.2, fig.width=7, fig.cap="Distribución de las variables con datos faltantes (sin imputar)"}
+# Histogramas con el mismo ancho de barra que en hist-cereal (vector anchos),
+# para que se puedan comparar con las versiones imputadas
+ggplot(datos_na, aes(x = Valor)) +
+  lapply(na_cereal, function(v)
+    geom_histogram(data = datos_na[datos_na$Variable == v, ],
+                   binwidth = anchos[[v]], center = 0, na.rm = TRUE,
+                   fill = "#1874CD", color = "white")) +
+  facet_wrap(~ Variable, scales = "free") +
+  labs(x = "Valor", y = "Frecuencia") +
+  theme_minimal()
+```
+
+```{r media-mediana-moda}
+#Calculo de moda
+moda <- function(x) {
+  x <- x[!is.na(x)]
+  frecuencias <- table(x)
+  as.numeric(names(frecuencias)[
+    frecuencias == max(frecuencias)
+  ])
+}
+
+# Comparación media, mediana,moda
+comparacion <- data.frame(
+  Variable = na_cereal,
+  Media = sapply(cereal_num[na_cereal], mean, na.rm = TRUE),
+  Mediana = sapply(cereal_num[na_cereal], median, na.rm = TRUE),
+  Moda = sapply(cereal_num[na_cereal], function(x) {
+    paste(moda(x), collapse = ", ")
+  })
+)
+kable(comparacion,
+      caption = "Media, mediana y moda",
+      booktabs = TRUE,
+      row.names = FALSE,
+      digits = 2) |>
+  kable_styling(latex_options = "hold_position")
+```
+
+### Argumento: Datos faltantes 
+
+Con el propósito de determinar un método adecuado para el tratamiento de los datos faltantes, se calcularon la media, mediana y moda de las tres variables afectadas: `carbo`, `sugars` y `potass` (Tabla \@ref(tab:media-mediana-moda)). Estas medidas se analizaron junto con las distribuciones observadas en los histogramas (Figura \@ref(fig:hist-noimput)).
+
+Para la variable carbo, la media (14.80) y la mediana (14.5) presentan valores cercanos. Asimismo, se identificaron dos modas, correspondientes a 13 y 15. La proximidad entre estas medidas sugiere que los valores centrales se encuentran alrededor de 14 y 15, por lo que tanto la media como la mediana constituyen alternativas razonables para la imputación.
+
+En el caso de sugars, la media (7.03) y la mediana (7) son prácticamente iguales, mientras que la moda es 3. Esto indica que, aunque 3 es el valor observado con mayor frecuencia, el centro de la distribución se encuentra alrededor de 7. Por ello, se considera más apropiado utilizar la mediana para representar la tendencia central.
+
+Por último, `potass` presenta una media de 98.67 y una mediana de 90, además de tres modas: 35, 90 y 110. La diferencia entre la media y la mediana es compatible con la asimetría positiva identificada previamente en su histograma (Figura \@ref(fig:hist-cereal)). Asimismo, la presencia de varias modas dificulta la selección de un único valor representativo mediante este criterio. Por ello, se considera más apropiado utilizar la mediana, al ser menos sensible a los valores extremos.
+
+### Comparación de los métodos de imputación
+
+La Figura \@ref(fig:imput-metodos) muestra los histogramas de las tres variables después de reemplazar los faltantes por la media, la mediana y la moda. En naranja aparecen los valores imputados.
+
+```{r imput-metodos, fig.width=7, fig.height=6.5, out.width="100%", fig.align="center", fig.cap="Variables con datos faltantes imputadas por media, mediana y moda. En naranja, los valores imputados; en cada panel se indica el valor usado. Si hay varias modas se imputa la menor."}
+# Valor con el que cada método reemplaza los faltantes de x.
+# Con varias modas (carbo: 13 y 15; potass: 35, 90 y 110) no hay un criterio estándar
+# para elegir una, así que tomamos la menor (el primer elemento de moda()).
+metodos <- list(
+  Media   = function(x) mean(x, na.rm = TRUE),
+  Mediana = function(x) median(x, na.rm = TRUE),
+  Moda    = function(x) moda(x)[1]
+)
+
+# Base larga de las variables con faltantes, imputadas con f; Tipo marca qué valores se imputaron
+imputar_largo <- function(f) {
+  do.call(rbind, lapply(na_cereal, function(v) {
+    x <- cereal_num[[v]]
+    data.frame(Variable = v,
+               Valor    = replace(x, is.na(x), f(x)),
+               Tipo     = ifelse(is.na(x), "Imputado", "Observado"))
+  }))
+}
+
+# Histogramas con los imputados apilados en naranja y el valor imputado escrito en cada panel.
+# Se usa el mismo ancho de barra por variable que en los demás histogramas (vector anchos).
+hist_imputados <- function(datos) {
+  datos$Variable <- factor(datos$Variable, levels = na_cereal)
+  datos$Tipo     <- factor(datos$Tipo, levels = c("Imputado", "Observado"))  # el imputado queda arriba
+
+  etiquetas <- unique(datos[datos$Tipo == "Imputado", setdiff(names(datos), "Tipo")])
+  etiquetas$texto <- paste("imputado:", round(etiquetas$Valor, 2))
+
+  ggplot(datos, aes(x = Valor, fill = Tipo)) +
+    lapply(na_cereal, function(v)
+      geom_histogram(data = datos[datos$Variable == v, ],
+                     binwidth = anchos[[v]], center = 0, color = "white")) +
+    geom_text(data = etiquetas, aes(x = Inf, y = Inf, label = texto),
+              inherit.aes = FALSE, hjust = 1.05, vjust = 1.5, size = 3, color = "#C0601A") +
+    scale_fill_manual(values = c(Observado = "#1874CD", Imputado = "#F28E2B"),
+                      breaks = c("Observado", "Imputado")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +   # espacio para la etiqueta
+    labs(x = "Valor", y = "Frecuencia", fill = NULL) +
+    theme_minimal() +
+    theme(legend.position = "bottom",
+          strip.text = element_text(face = "bold"))
+}
+
+comp_metodos <- do.call(rbind, lapply(names(metodos), function(m)
+  cbind(imputar_largo(metodos[[m]]), Metodo = m)))
+comp_metodos$Metodo <- factor(comp_metodos$Metodo, levels = names(metodos))
+
+# Filas = método, columnas = variable; el eje y es común para comparar entre métodos
+hist_imputados(comp_metodos) +
+  facet_grid(Metodo ~ Variable, scales = "free_x")
+```
+
+**Lo que observamos.** Con la media y la mediana el valor imputado cae prácticamente en el mismo lugar, en el centro de cada distribución, y la forma de los histogramas no cambia. Con la moda, `sugars` recibe 3 y `potass` 35, valores alejados del centro. Como solo se imputan 4 de 924 valores, el método casi no afecta los resultados; preferimos la mediana por ser robusta a valores extremos.
+
+
+
+### Decisión final
+
+En conjunto, se decidió utilizar la **imputación por mediana** para las tres variables, tanto por su robustez frente a observaciones extremas como por la conveniencia de mantener un criterio uniforme. Este procedimiento permitirá conservar los 77 cereales para los análisis posteriores, aunque será necesario evaluar sus posibles efectos sobre la dispersión y las correlaciones entre variables.
+
+```{r}
+# Copia de la base original
+cereal_imp <- cereal_num
+
+# Imputar los faltantes con la mediana de cada variable
+for (variable in na_cereal) {
+
+  mediana <- median(cereal_imp[[variable]], na.rm = TRUE)
+
+  cereal_imp[[variable]][
+    is.na(cereal_imp[[variable]])
+  ] <- mediana
+}
+
+```
+
+```{r, results='hide'}
+# Total de valores faltantes después de imputar (debe ser 0)
+sum(is.na(cereal_imp))
+```
+
+```{r hist-imputados, fig.height=3.4, fig.width=7, fig.align="center", fig.cap="Decisión final: variables con datos faltantes imputadas por la mediana. En naranja, los valores imputados."}
+# Histogramas con valores imputados por la mediana (los mismos valores que cereal_imp)
+datos_imp <- imputar_largo(metodos$Mediana)
+
+hist_imputados(datos_imp) +
+  facet_wrap(~ Variable, scales = "free")
+```
+
+Por su parte, la base Student Scores no tiene valores faltantes (`r sum(is.na(student))` NA y `r sum(student == "", na.rm = TRUE)` celdas vacías).
+
+**Base de trabajo:** a partir de aquí usamos la base imputada `cereal_imp` (`r nrow(cereal_imp)` cereales, `r ncol(cereal_imp)` variables). En el análisis de correlación la comparamos con la base sin imputar, que conserva solo los `r sum(complete.cases(cereal_num))` cereales completos.
+
+# Análisis de Correlación
+
+La matriz de correlaciones $\mathbf{R}$ tiene entradas
+$$
+r_{jk} = \frac{s_{jk}}{s_j\, s_k} \in [-1, 1],
+$$
+que miden la intensidad de la relación **lineal** entre las variables $j$ y $k$ sin depender de sus unidades. Como el ACP se hará sobre $\mathbf{R}$ (ver la sección de problemas de escala), aquí la describimos: si las variables fueran incorrelacionadas, cada componente sería una sola variable y no habría reducción de dimensión.
+
+## Matriz de correlaciones: base sin imputar vs. base imputada
+
+```{r cor-calculo}
+cereal_cc <- na.omit(cereal_num)              # 74 cereales completos (sin imputar)
+R_cc  <- cor(cereal_cc)
+R_imp <- cor(cereal_imp)
+
+# Estandarizar o normalizar no cambia R (se comprueba numéricamente)
+minmax <- function(x) (x - min(x)) / (max(x) - min(x))
+dif_std  <- max(abs(R_cc - cor(scale(cereal_cc))))
+dif_norm <- max(abs(R_cc - cor(sapply(cereal_cc, minmax))))
+```
+
+Comparamos la matriz de los `r nrow(cereal_cc)` cereales completos (base sin imputar) con la de los `r nrow(cereal_imp)` cereales de la base imputada. No hace falta graficar también la base estandarizada ni la normalizada, porque tienen exactamente la misma $\mathbf{R}$: si $u_j = (x_j - a_j)/b_j$ con $b_j > 0$, entonces $s_{u_j u_k} = s_{jk}/(b_j b_k)$ y $s_{u_j} = s_j / b_j$, así que
+$$
+r_{u_j u_k} = \frac{s_{jk}/(b_j b_k)}{(s_j/b_j)(s_k/b_k)} = r_{jk}.
+$$
+Numéricamente, la mayor diferencia entre $\mathbf{R}$ original y estandarizada es `r formatC(dif_std, format = "e", digits = 1)` y con la normalizada `r formatC(dif_norm, format = "e", digits = 1)` (error de redondeo).
+
+```{r cor-matriz, fig.width=6.5, fig.height=8.1, out.width="100%", fig.align="center", fig.cap="Matrices de correlaciones de Pearson de la base sin imputar (arriba) y de la base imputada (abajo). Ambas usan el mismo orden de variables, obtenido por agrupamiento jerárquico de la base imputada; los recuadros marcan los tres bloques de variables."}
+# Bloques de variables: agrupamiento jerárquico (enlace completo) con distancia 1 - r,
+# el mismo criterio que usa corrplot con order = "hclust"
+k_bloques <- 3
+hc_cor    <- hclust(as.dist(1 - R_imp), method = "complete")
+bloques   <- cutree(hc_cor, k = k_bloques)
+
+# Mismo orden en las dos matrices para poder comparar celda por celda
+ord <- corrMatOrder(R_imp, order = "hclust", hclust.method = "complete")
+tam <- rle(bloques[ord])$lengths
+idx <- c(1, cumsum(tam)[-k_bloques] + 1, length(ord))   # inicio de cada bloque y última variable
+
+graf_cor <- function(R, titulo) {
+  corrplot(R[ord, ord], method = "color", type = "full",
+           col = COL2("RdBu", 200), addCoef.col = "black", number.cex = 0.6,
+           tl.col = "black", tl.srt = 45, tl.cex = 0.8, cl.cex = 0.7,
+           title = titulo, mar = c(0, 0, 1.5, 0)) |>
+    corrRect(index = idx, col = "grey20", lwd = 2)
+}
+
+par(mfrow = c(2, 1))
+graf_cor(R_cc,  paste0("Base sin imputar (", nrow(cereal_cc), " cereales)"))
+graf_cor(R_imp, paste0("Base imputada (", nrow(cereal_imp), " cereales)"))
+```
+
+**Lo que observamos.** Las dos matrices son prácticamente iguales: la imputación no altera la estructura de correlación. `rating` es la variable más correlacionada con el resto: negativamente con `sugars` ($r$ = `r sprintf("%.2f", R_imp["sugars", "rating"])`) y `calories` ($r$ = `r sprintf("%.2f", R_imp["calories", "rating"])`), y positivamente con `fiber` ($r$ = `r sprintf("%.2f", R_imp["fiber", "rating"])`).
+
+
+```{r cor-imp-vs-cc}
+ij <- which(upper.tri(R_imp), arr.ind = TRUE)
+
+dif <- data.frame(
+  Var1        = colnames(R_imp)[ij[, 1]],
+  Var2        = colnames(R_imp)[ij[, 2]],
+  Imputada    = R_imp[ij],
+  Sin_imputar = R_cc[ij]
+)
+dif$Diferencia <- dif$Imputada - dif$Sin_imputar
+dif <- dif[order(abs(dif$Diferencia), decreasing = TRUE), ]
+
+kable(head(dif, 5), digits = 3, booktabs = TRUE, row.names = FALSE, linesep = "",
+      col.names = c("Variable 1", "Variable 2", "r imputada", "r sin imputar", "Diferencia"),
+      caption = "Los 5 pares cuya correlación más cambia entre la base imputada y la base sin imputar") |>
+  kable_styling(latex_options = "hold_position")
+```
+
+La imputación apenas cambia $\mathbf{R}$: la mayor diferencia en valor absoluto es `r round(max(abs(dif$Diferencia)), 3)` (Tabla \@ref(tab:cor-imp-vs-cc)) y ningún par cambia de signo de manera relevante. A partir de aquí describimos la base imputada.
+
+La matriz se ordenó con un agrupamiento jerárquico que junta las variables más correlacionadas positivamente. Los recuadros de la Figura \@ref(fig:cor-matriz) marcan tres bloques:
+
+* **`protein`, `fiber`, `potass` y `rating`**: cereales de salvado; la relación más fuerte de la base es `fiber`–`potass` ($r$ = `r sprintf("%.2f", R_imp["fiber", "potass"])`).
+* **`calories`, `fat`, `sugars` y `weight`**: el contenido energético de la porción (`calories`–`weight`, $r$ = `r sprintf("%.2f", R_imp["calories", "weight"])`); se relacionan negativamente con `rating`.
+* **`sodium`, `carbo`, `vitamins` y `cups`**: correlaciones débiles entre sí y con el resto.
+
+De los `r choose(ncol(R_imp), 2)` pares de variables, solo `r sum(abs(R_imp[upper.tri(R_imp)]) > 0.5)` tienen $|r|$ > 0.5: la correlación está concentrada en pocos pares.
+
+## Dependencia lineal de `rating`
+
+`rating` no es una medición independiente: es una calificación calculada a partir de la información nutricional. Para comprobarlo hacemos la regresión lineal de `rating` sobre las 9 variables nutricionales (`calories`, `protein`, `fat`, `sodium`, `fiber`, `carbo`, `sugars`, `potass` y `vitamins`).
+
+El determinante de $\mathbf{R}$ resume esta situación. Como $\det(\mathbf{R}) = \prod_k \lambda_k$ (producto de los eigenvalores), vale 1 cuando las variables son incorrelacionadas y se acerca a 0 cuando alguna variable es (casi) una combinación lineal de las demás, porque entonces algún eigenvalor es (casi) 0. Si $\det(\mathbf{R}) = 0$, $\mathbf{R}$ y $\mathbf{S}$ no son invertibles.
+
+```{r rating-dependencia}
+nutricionales <- c("calories", "protein", "fat", "sodium", "fiber",
+                   "carbo", "sugars", "potass", "vitamins")
+f_rating <- reformulate(nutricionales, response = "rating")
+
+# R^2 de la regresión de rating y det(R) con y sin rating
+dependencia <- function(X) {
+  sin_rating <- X[, setdiff(names(X), "rating")]
+  c(r2      = summary(lm(f_rating, data = X))$r.squared,
+    det_con = det(cor(X)),
+    det_sin = det(cor(sin_rating)))
+}
+dep <- rbind(dependencia(cereal_cc), dependencia(cereal_imp))
+
+# Un determinante del orden del error de redondeo se reporta como 0
+fmt_det <- function(x) ifelse(abs(x) < 1e-12, "0 (singular)", formatC(x, format = "e", digits = 2))
+
+kable(data.frame(Base     = c(paste0("Sin imputar (", nrow(cereal_cc), ")"),
+                              paste0("Imputada (", nrow(cereal_imp), ")")),
+                 R2       = sprintf("%.4f", dep[, "r2"]),
+                 det_con  = fmt_det(dep[, "det_con"]),
+                 det_sin  = fmt_det(dep[, "det_sin"])),
+      booktabs = TRUE, row.names = FALSE, linesep = "",
+      col.names = c("Base", "R² de rating", "det(R) con rating", "det(R) sin rating"),
+      caption = "R² de la regresión de rating sobre las 9 variables nutricionales y determinante de la matriz de correlaciones con y sin rating") |>
+  kable_styling(latex_options = "hold_position")
+```
+
+En la base sin imputar `rating` es una combinación lineal **exacta** de las 9 variables nutricionales ($R^2$ = `r sprintf("%.4f", dep[1, "r2"])`), por lo que $\det(\mathbf{R}) = 0$ y $\mathbf{S}$ no tiene inversa. En la base imputada la relación solo se rompe en los tres cereales imputados ($R^2$ = `r sprintf("%.4f", dep[2, "r2"])`), así que $\det(\mathbf{R})$ queda apenas por encima de cero (Tabla \@ref(tab:rating-dependencia)). Al quitar `rating`, $\det(\mathbf{R})$ deja de ser cero en ambas bases.
+
+**Decisión: excluimos `rating` del análisis.** La distancia de Mahalanobis requiere $\mathbf{S}^{-1}$, que no existe con `rating`, y en el ACP solo aportaría información redundante con las demás variables. La conservamos aparte (`rating_imp`) como variable auxiliar para interpretar las componentes.
+
+```{r base-analisis}
+# Base de análisis: base imputada sin rating (11 variables)
+vars_an    <- setdiff(vars_cereal, "rating")
+cereal_an  <- cereal_imp[, vars_an]
+rating_imp <- cereal_imp$rating            # variable auxiliar
+```
+
+**Base de análisis:** desde aquí usamos `cereal_an` (`r nrow(cereal_an)` cereales, `r ncol(cereal_an)` variables).
+
+\newpage{}
+
+# Problemas de Escala
+
+## Diagnóstico del problema de escala
+
+```{r escala-diag}
+S_an <- cov(cereal_an)
+unidades <- c("kcal", "g", "g", "mg", "g", "g", "g", "mg", "% IDR", "oz", "tazas")
+
+diag_escala <- data.frame(
+  Unidad    = unidades,
+  Varianza  = diag(S_an),
+  DE        = sqrt(diag(S_an)),
+  CV        = 100 * sqrt(diag(S_an)) / colMeans(cereal_an),
+  Pct_traza = 100 * diag(S_an) / sum(diag(S_an))   # aporte de cada variable a tr(S)
+)
+diag_escala <- diag_escala[order(-diag_escala$Varianza), ]
+
+kable(diag_escala, digits = 2, booktabs = TRUE, linesep = "",
+      col.names = c("Unidad", "Varianza", "D.E.", "CV (%)", "% de tr(S)"),
+      caption = "Varianza de cada variable (base de análisis), ordenada de mayor a menor") |>
+  kable_styling(latex_options = "hold_position")
+
+pct_sp   <- sum(diag_escala[c("sodium", "potass"), "Pct_traza"])
+razon_v  <- max(diag(S_an)) / min(diag(S_an))
+```
+
+Las varianzas van de `r round(min(diag(S_an)), 3)` (`r names(which.min(diag(S_an)))`) a `r round(max(diag(S_an)), 1)` (`r names(which.max(diag(S_an)))`), una razón de `r format(round(razon_v), big.mark = ",")` a 1 (Tabla \@ref(tab:escala-diag)). Solo `sodium` y `potass`, medidas en miligramos, aportan el `r round(pct_sp, 1)`% de la varianza total $\operatorname{tr}(\mathbf{S})$.
+
+Esto es un problema para el ACP porque la primera componente es el vector $\mathbf{a}$ que maximiza $\operatorname{Var}(\mathbf{X}\mathbf{a}) = \mathbf{a}^\top \mathbf{S}\,\mathbf{a}$ sujeto a $\mathbf{a}^\top\mathbf{a} = 1$. Las variables con varianza grande dominan esa maximización solo por sus unidades: si `sodium` se midiera en gramos, su varianza se dividiría entre $10^6$ y su peso en el ACP prácticamente desaparecería. Hay que llevar todas las variables a una escala común.
+
+## Estandarización vs. normalización
+
+Consideramos dos transformaciones, aplicadas a cada columna $j$:
+
+* **Estandarización:** $z_{ij} = \dfrac{x_{ij} - \bar{x}_j}{s_j}$, que deja cada variable con media 0 y varianza 1.
+* **Normalización (min-max):** $u_{ij} = \dfrac{x_{ij} - \min_j}{\max_j - \min_j}$, que deja cada variable en el intervalo $[0, 1]$.
+
+```{r escala-transf, include=FALSE}
+Z_an <- scale(cereal_an)                                    # estandarización
+U_an <- as.data.frame(lapply(cereal_an, minmax))            # normalización min-max
+
+var_transf <- data.frame(
+  Original      = diag(S_an),
+  Estandarizada = apply(Z_an, 2, var),
+  Normalizada   = apply(U_an, 2, var)
+)
+
+```
+
+```{r escala-boxplots, fig.width=9, fig.height=4.5, out.width="100%", fig.cap="Distribución de las variables en escala original, estandarizadas y normalizadas (base de análisis)"}
+a_largo <- function(df, etiqueta) {
+  as.data.frame(df) |>
+    pivot_longer(everything(), names_to = "variable", values_to = "valor") |>
+    mutate(escala = etiqueta)
+}
+
+escalas <- bind_rows(
+  a_largo(cereal_an, "Original"),
+  a_largo(Z_an,      "Estandarizada"),
+  a_largo(U_an,      "Normalizada [0, 1]")
+) |>
+  mutate(escala   = factor(escala, levels = c("Original", "Estandarizada", "Normalizada [0, 1]")),
+         variable = factor(variable, levels = rev(vars_an)))
+
+ggplot(escalas, aes(x = valor, y = variable)) +
+  geom_boxplot(fill = "#A4C8EC", outlier.size = 0.8) +
+  facet_wrap(~ escala, scales = "free_x") +
+  labs(x = NULL, y = NULL) +
+  theme_bw(base_size = 10)
+```
+
+**Lo que observamos.** En la escala original solo se distinguen `sodium` y `potass`; el resto de las variables queda aplastado cerca de 0. Al estandarizar, todas quedan centradas en 0 con una dispersión comparable y se ven claramente los valores extremos (por ejemplo en `fiber` y `potass`). Normalizadas quedan en $[0, 1]$, pero el ancho de las cajas sigue siendo distinto: la varianza no se iguala.
+
+
+**¿Cuál elegir?** Ambas transformaciones eliminan la dependencia de las unidades, pues son de la forma $x_j \mapsto (x_j - a_j)/b_j$. La diferencia está en la matriz de covarianzas que dejan:
+
+1. **Estandarización.** Si $\mathbf{D} = \operatorname{diag}(s_1^2, \dots, s_p^2)$, entonces
+$$\operatorname{Cov}(\mathbf{Z}) = \mathbf{D}^{-1/2}\,\mathbf{S}\,\mathbf{D}^{-1/2} = \mathbf{R},$$
+la matriz de correlaciones. Todas las variables tienen varianza 1, así que $\operatorname{tr}(\mathbf{R}) = p = `r ncol(cereal_an)`$ y cada una aporta el `r round(100 / ncol(cereal_an), 1)`% de la varianza total, contra el `r round(pct_sp, 1)`% que aportaban juntas `sodium` y `potass` antes de estandarizar. El ACP sobre datos estandarizados es el ACP sobre $\mathbf{R}$.
+
+2. **Normalización.** $\operatorname{Var}(u_j) = s_j^2 / (\max_j - \min_j)^2$, que **no** es igual para todas las variables: va de `r round(min(var_transf$Normalizada), 4)` (`r rownames(var_transf)[which.min(var_transf$Normalizada)]`) a `r round(max(var_transf$Normalizada), 4)` (`r rownames(var_transf)[which.max(var_transf$Normalizada)]`), un factor de `r round(max(var_transf$Normalizada) / min(var_transf$Normalizada), 1)`. Ese peso desigual depende de la forma de cada distribución y no de algo sustantivo. Además, el denominador lo fijan solo dos observaciones (el mínimo y el máximo), así que un atípico cambia la escala de toda la variable; en esta base los hay (por ejemplo `All-Bran with Extra Fiber` en `fiber` y `potass`).
+
+Por lo tanto **elegimos la estandarización**: es la única de las dos que da a cada variable exactamente el mismo peso y no depende de valores extremos. La normalización min-max la usamos solo para graficar (las estrellas de la Figura \@ref(fig:estrellas-cereal)).
+
+# Detección y eliminación de Atípicos multivariados mediante Distancia de Mahalanobis
+
+<!-- edicion atipicos segun mahalanobis -->
+
+## Detección de observaciones atípicas mediante la distancia de Mahalanobis
+
+La distancia de Mahalanobis mide qué tan lejos está cada cereal del centro de los datos, tomando en cuenta la varianza de cada variable y las correlaciones entre ellas:
+$$
+D_i^2 = (\mathbf{x}_i - \bar{\mathbf{x}})^\top \mathbf{S}^{-1} (\mathbf{x}_i - \bar{\mathbf{x}}).
+$$
+Por eso detecta tanto valores extremos en una variable como combinaciones poco comunes de valores normales. Usamos los 77 cereales de la base imputada y las once variables de `cereal_an`: `rating` queda fuera porque haría que $\mathbf{S}$ no tenga inversa (Tabla \@ref(tab:rating-dependencia)). Como $D_i^2$ no depende de las unidades, no hace falta estandarizar antes de calcularla.
+
+**Umbral.** Si los datos fueran normales, $D_i^2 \sim \chi^2_{11}$. Marcamos como atípico a todo cereal con $D_i^2$ mayor que el cuantil 0.975 de esa distribución; por azar esperaríamos que lo rebasara el 2.5% de los cereales. Como la normalidad es dudosa (`vitamins` toma tres valores y `fiber` y `potass` están sesgadas), el umbral es una referencia, no una prueba de que el cereal esté mal medido.
+
+```{r mah-calculo}
+cereal_mah <- cereal_an                     # 77 cereales, 11 variables (sin rating)
+
+# Vector de medias y matriz de varianzas y covarianzas
+medias <- colMeans(cereal_mah)
+S_mah  <- cov(cereal_mah)
+
+# Distancias de Mahalanobis al cuadrado
+D2 <- mahalanobis(cereal_mah, center = medias, cov = S_mah)
+
+# Umbral: cuantil 1 - alfa de una ji-cuadrada con p grados de libertad
+alfa   <- 0.025
+n      <- nrow(cereal_mah)                  # 77 cereales
+p      <- ncol(cereal_mah)                  # 11 variables = grados de libertad
+umbral <- qchisq(1 - alfa, df = p)          # chi^2_{11; 0.975}
+
+es_atipico  <- D2 > umbral                  # en el orden original de la base
+n_atip      <- sum(es_atipico)
+nombres_mah <- gsub("_", " ", cereal$name)
+```
+
+```{r mah-grafica, fig.width=8, fig.height=4.5, out.width="90%", fig.align="center", fig.cap="Distancia de Mahalanobis al cuadrado de cada cereal. La línea punteada es el umbral; en rojo, los cereales que lo superan."}
+graf_mah <- data.frame(i = seq_len(n), D2 = D2, cereal = nombres_mah, atipico = es_atipico)
+
+ggplot(graf_mah, aes(x = i, y = D2)) +
+  geom_hline(yintercept = umbral, linetype = "dashed", color = "firebrick") +
+  annotate("text", x = n, y = umbral, label = paste0("umbral = ", round(umbral, 2)),
+           hjust = 1, vjust = 1.6, size = 3.2, color = "firebrick") +
+  geom_point(aes(color = atipico), size = 1.8) +
+  ggrepel::geom_text_repel(data = graf_mah[graf_mah$atipico, ], aes(label = cereal),
+                           size = 3, min.segment.length = 0, seed = 1) +
+  scale_color_manual(values = c(`FALSE` = "grey55", `TRUE` = "firebrick"), guide = "none") +
+  labs(x = "Cereal (orden de la base)", y = expression(D^2)) +
+  theme_minimal()
+```
+
+```{r mah-tabla}
+# Variables en las que cada cereal está a más de 2 D.E. de la media (solo como ayuda para interpretar)
+Z_mah <- scale(cereal_mah)
+extremas <- apply(Z_mah, 1, function(z) {
+  j <- which(abs(z) > 2)
+  if (length(j) == 0) "ninguna" else
+    paste0(names(z)[j], " (", sprintf("%+.1f", z[j]), ")", collapse = ", ")
+})
+
+# Tabla con todos los cereales, ordenada de mayor a menor distancia
+resultado_mah <- data.frame(
+  Cereal    = nombres_mah,
+  Distancia = D2,
+  p_valor   = pchisq(D2, df = p, lower.tail = FALSE),
+  Imputado  = ifelse(complete.cases(cereal_num), "No", "Sí"),
+  Extremas  = extremas
+)
+resultado_mah <- resultado_mah[order(resultado_mah$Distancia, decreasing = TRUE), ]
+
+# Seleccionar únicamente los atípicos
+atipicos <- resultado_mah[resultado_mah$Distancia > umbral, ]
+
+# Mostramos los atípicos y los 4 cereales siguientes, para que se vea dónde queda el corte
+k <- n_atip + 4
+kable(resultado_mah[1:k, ], digits = c(0, 2, 4, 0, 0), booktabs = TRUE, linesep = "",
+      row.names = FALSE,
+      col.names = c("Cereal", "D²", "Valor p", "Imputado", "Variables a más de 2 D.E."),
+      caption = paste0("Los ", k, " cereales con mayor distancia de Mahalanobis. Sombreados, los ",
+                       n_atip, " que superan el umbral (cuantil 0.975 de una ji-cuadrada con ", p,
+                       " grados de libertad) = ", round(umbral, 2), ".")) |>
+  kable_styling(latex_options = "hold_position", font_size = 9) |>
+  row_spec(1:n_atip, background = "#FBE3E3") |>
+  row_spec(n_atip, hline_after = TRUE) |>
+  column_spec(5, width = "5.5cm")
+```
+
+**Resultados.** Con umbral $\chi^2_{11;\,0.975}$ = `r round(umbral, 2)`, `r n_atip` de los `r n` cereales lo superan (Figura \@ref(fig:mah-grafica)), contra los `r round(alfa * n, 1)` que esperaríamos por azar. En la Tabla \@ref(tab:mah-tabla) están sombreados, junto con los cuatro cereales siguientes, que quedan cerca del umbral sin superarlo.
+
+Los atípicos se explican de tres maneras:
+
+* **Una variable muy extrema.** `All-Bran with Extra Fiber`, el más alejado, tiene la fibra a 5 D.E. de la media (ya destacaba en Andrews y en las estrellas, Figuras \@ref(fig:andrews-cereal) y \@ref(fig:estrellas-cereal)); `100% Natural Bran` tiene la grasa a 4 D.E.; `Total Raisin Bran` aporta 100% de vitaminas; `Special K` y `Cheerios` tienen el máximo de proteína (6 g).
+* **Una combinación poco común.** Los dos `Muesli` solo destacan un poco en calorías, pero dan 150 kcal en una porción de 1 oz, cuando los demás cereales de 140 kcal o más tienen porciones de 1.3 a 1.5 oz. Esto solo lo detecta una distancia que considera las correlaciones.
+* **Un efecto de la imputación.** A `Quaker Oatmeal` se le imputaron `carbo` y `sugars`; su distancia se debe en parte a esos valores, así que su atipicidad se toma con cautela.
+
+## Eliminación de los atípicos
+
+Los atípicos son productos reales, no errores de captura. Los quitamos porque $\mathbf{R}$ se estima con medias y covarianzas, que son sensibles a valores extremos. Hacemos una sola pasada: no recalculamos las distancias con la base reducida.
+
+```{r mah-eliminacion}
+# Base sin atípicos para el ACP (11 variables, sin rating)
+cereal_sin_atip <- cereal_an[!es_atipico, ]
+rating_sin_atip <- rating_imp[!es_atipico]   # variable auxiliar, mismos cereales
+```
+
+La base `cereal_sin_atip` (`r nrow(cereal_sin_atip)` cereales y `r ncol(cereal_sin_atip)` variables; `rating` queda aparte como variable auxiliar) es el punto de partida del ACP. Antes de aplicarlo revisamos si es adecuada con las pruebas de Bartlett y KMO.
+
+# ¿Es adecuado aplicar ACP? Pruebas de Bartlett y KMO
+
+El ACP resume variables que **comparten información** (que están correlacionadas). Antes de aplicarlo revisamos dos cosas sobre la base `cereal_sin_atip`:
+
+1. **Prueba de Bartlett:** ¿hay correlación entre las variables?
+2. **Índice KMO:** ¿esa correlación es compartida por varias variables, que es lo que el ACP aprovecha?
+
+## Prueba de esfericidad de Bartlett
+
+Es una prueba de hipótesis sobre la matriz de correlaciones:
+$$
+H_0: \mathbf{R} = \mathbf{I} \;\;(\text{las variables no están correlacionadas}) \qquad \text{vs.} \qquad H_1: \mathbf{R} \neq \mathbf{I}.
+$$
+Su estadístico, con $N$ observaciones y $J$ variables, es
+$$
+\chi^2 = \frac{2J - 6N + 11}{6}\,\ln|\mathbf{R}| \;\sim\; \chi^2_{J(J-1)/2} \quad \text{bajo } H_0 .
+$$
+Si las variables no estuvieran correlacionadas, $|\mathbf{R}| = 1$ y el estadístico valdría 0; entre más correlación hay, más crece. Si el valor p es menor que $\alpha = 0.05$, rechazamos $H_0$. La prueba supone normalidad, por eso la acompañamos del KMO.
+
+## Índice KMO
+
+El KMO (Kaiser-Meyer-Olkin) **no es una prueba de hipótesis**: es un índice entre 0 y 1. Para cada par de variables compara su correlación simple con su correlación parcial (la que queda después de quitar el efecto de las demás variables):
+$$
+\text{KMO} = \frac{\sum_{p \neq j} r_{pj}^2}{\sum_{p \neq j} r_{pj}^2 + \sum_{p \neq j} r_{pj\cdot S}^2}.
+$$
+
+* Si la relación entre dos variables se explica por las demás (correlación compartida), la parcial es chica y el KMO se acerca a 1. Esto es bueno para el ACP.
+* Si dos variables siguen muy ligadas aun quitando a las demás, la parcial es grande y el KMO baja. Esto indica variables **redundantes**.
+
+También se calcula un KMO para cada variable. La escala de Kaiser es:
+
+| KMO | $< 0.5$ | $[0.5, 0.6)$ | $[0.6, 0.7)$ | $[0.7, 0.8)$ | $[0.8, 0.9)$ | $\geq 0.9$ |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|
+| Categoría | Inaceptable | Miserable | Mediocre | Medio | Meritorio | Maravilloso |
+
+Con KMO $< 0.6$ el muestreo no es adecuado y hay que hacer correcciones.
+
+```{r adecuacion-funciones}
+# Bartlett con la fórmula de las notas
+bartlett <- function(X) {
+  R  <- cor(X); N <- nrow(X); J <- ncol(X)
+  chi2 <- (2 * J - 6 * N + 11) / 6 * log(det(R))
+  gl   <- J * (J - 1) / 2
+  c(J = J, det_R = det(R), chi2 = chi2, gl = gl,
+    p = pchisq(chi2, df = gl, lower.tail = FALSE))
+}
+
+# Categoría de Kaiser para un valor del KMO
+categoria_kmo <- function(x) {
+  as.character(cut(x, breaks = c(0, 0.5, 0.6, 0.7, 0.8, 0.9, 1),
+                   labels = c("Inaceptable", "Miserable", "Mediocre",
+                              "Medio", "Meritorio", "Maravilloso"),
+                   right = FALSE, include.lowest = TRUE))
+}
+
+bart_antes <- bartlett(cereal_sin_atip)
+kmo_antes  <- psych::KMO(cor(cereal_sin_atip))
+```
+
+## Resultados con las `r ncol(cereal_sin_atip)` variables
+
+```{r kmo-antes}
+tabla_kmo_antes <- data.frame(
+  Variable  = c("KMO global", names(kmo_antes$MSAi)),
+  KMO       = c(kmo_antes$MSA, kmo_antes$MSAi),
+  Categoria = categoria_kmo(c(kmo_antes$MSA, kmo_antes$MSAi))
+)
+
+kable(tabla_kmo_antes, digits = 2, booktabs = TRUE, row.names = FALSE, linesep = "",
+      col.names = c("Variable", "KMO", "Categoría"),
+      caption = "KMO global y por variable con las 11 variables (base sin atípicos)") |>
+  kable_styling(latex_options = "hold_position") |>
+  row_spec(1, bold = TRUE, hline_after = TRUE)
+```
+
+* **Bartlett:** $\chi^2$ = `r sprintf("%.1f", bart_antes["chi2"])` con `r bart_antes["gl"]` grados de libertad y valor p = `r formatC(bart_antes["p"], format = "e", digits = 1)` $< 0.05$. Se rechaza $H_0$: las variables sí están correlacionadas.
+* **KMO global = `r sprintf("%.2f", kmo_antes$MSA)`** (`r tolower(categoria_kmo(kmo_antes$MSA))`). Las variables con KMO más bajo son `r paste(names(sort(kmo_antes$MSAi))[1:3], collapse = ", ")` (Tabla \@ref(tab:kmo-antes)). Hay correlación, pero parte de ella viene de variables redundantes, así que hay que corregir antes del ACP.
+
+**Lo que observamos.** Bartlett confirma que hay correlación, pero el KMO global es inaceptable. Los valores más bajos son los de `carbo`, `sugars` y `fat`: estas variables están ligadas entre sí de una forma que no comparten con las demás, tanto que, conociendo el resto, casi quedan determinadas. Es redundancia, no estructura común, y hay que corregirla.
+
+
+## Eliminación de variables redundantes
+
+Una variable es redundante cuando las demás casi la determinan. Para encontrarlas seguimos el método de eliminación de variables:
+
+1. Se calcula el eigenvalor más pequeño de $\mathbf{R}$. Si es casi 0, hay una combinación de variables casi constante, es decir, una relación lineal casi exacta entre ellas.
+2. Se elimina la variable con el coeficiente más grande (en valor absoluto) en el eigenvector de ese eigenvalor: es la que mejor explican las demás.
+3. Se recalcula y se repite. Nos detenemos cuando el KMO deja de mejorar.
+
+```{r eliminacion-variables}
+base_paso  <- cereal_sin_atip
+pasos      <- list()
+mejor_kmo  <- -Inf
+
+repeat {
+  R_paso   <- cor(base_paso)
+  eig_paso <- eigen(R_paso, symmetric = TRUE)
+  J_paso   <- ncol(base_paso)
+  kmo_paso <- psych::KMO(R_paso)$MSA
+
+  if (kmo_paso <= mejor_kmo) break           # el KMO ya no mejora: nos quedamos con el paso anterior
+  mejor_kmo  <- kmo_paso
+  base_mejor <- base_paso
+
+  # Eigenvector del eigenvalor más pequeño y variable con el mayor coeficiente
+  g_min     <- setNames(eig_paso$vectors[, J_paso], colnames(base_paso))
+  candidata <- names(which.max(abs(g_min)))
+
+  pasos[[length(pasos) + 1]] <- data.frame(
+    Variables  = J_paso,
+    lambda_min = eig_paso$values[J_paso],
+    KMO        = kmo_paso,
+    Candidata  = candidata
+  )
+  base_paso <- base_paso[, colnames(base_paso) != candidata]
+}
+
+tabla_pasos <- do.call(rbind, pasos)
+eliminadas  <- setdiff(colnames(cereal_sin_atip), colnames(base_mejor))
+tabla_pasos$Accion <- ifelse(tabla_pasos$Candidata %in% eliminadas,
+                             paste("Se elimina", tabla_pasos$Candidata),
+                             paste0("Alto: quitar ", tabla_pasos$Candidata, " bajaría el KMO"))
+
+kable(tabla_pasos[, c("Variables", "lambda_min", "KMO", "Accion")],
+      digits = c(0, 3, 3, 0), booktabs = TRUE, row.names = FALSE, linesep = "",
+      col.names = c("Variables", "Eigenvalor mínimo", "KMO", "Decisión"),
+      caption = "Eliminación de variables redundantes, paso a paso") |>
+  kable_styling(latex_options = "hold_position")
+```
+
+Se eliminan **`r paste(eliminadas, collapse = "** y **")`** (Tabla \@ref(tab:eliminacion-variables)). La razón es la composición de la porción: los gramos de la porción (`weight`) se reparten entre carbohidratos, azúcares y fibra, y las calorías se calculan con esos mismos nutrientes (4 kcal por gramo de carbohidrato, azúcar o proteína y 9 por gramo de grasa). Por eso, conociendo las demás variables, `sugars` y `weight` quedan casi determinadas: su $R^2$ en una regresión sobre las otras diez variables es `r sprintf("%.3f", 1 - 1 / diag(solve(cor(cereal_sin_atip)))["sugars"])` y `r sprintf("%.3f", 1 - 1 / diag(solve(cor(cereal_sin_atip)))["weight"])`. Quitarlas casi no pierde información.
+
+## Resultados con la base corregida
+
+```{r base-pca}
+# Base final del ACP: sin rating, sin atípicos y sin variables redundantes
+cereal_pca <- base_mejor
+
+bart_despues <- bartlett(cereal_pca)
+kmo_despues  <- psych::KMO(cor(cereal_pca))
+
+kable(data.frame(
+        Medida  = c("Variables", "Bartlett: estadístico", "Bartlett: grados de libertad",
+                    "Bartlett: valor p", "KMO global", "Categoría (Kaiser)"),
+        Antes   = c(bart_antes["J"], sprintf("%.1f", bart_antes["chi2"]), bart_antes["gl"],
+                    formatC(bart_antes["p"], format = "e", digits = 1),
+                    sprintf("%.3f", kmo_antes$MSA), categoria_kmo(kmo_antes$MSA)),
+        Despues = c(bart_despues["J"], sprintf("%.1f", bart_despues["chi2"]), bart_despues["gl"],
+                    formatC(bart_despues["p"], format = "e", digits = 1),
+                    sprintf("%.3f", kmo_despues$MSA), categoria_kmo(kmo_despues$MSA))),
+      booktabs = TRUE, row.names = FALSE, linesep = "",
+      col.names = c("Medida", "Antes", "Después"),
+      caption = "Bartlett y KMO antes y después de eliminar las variables redundantes") |>
+  kable_styling(latex_options = "hold_position")
+```
+
+```{r kmo-despues}
+kable(t(kmo_despues$MSAi), digits = 2, booktabs = TRUE,
+      caption = "KMO de cada variable en la base corregida") |>
+  kable_styling(latex_options = c("hold_position", "scale_down"))
+```
+
+Con la base corregida, Bartlett sigue rechazando $H_0$ (valor p = `r formatC(bart_despues["p"], format = "e", digits = 1)`) y el KMO global sube de `r sprintf("%.2f", kmo_antes$MSA)` a **`r sprintf("%.2f", kmo_despues$MSA)`** (`r tolower(categoria_kmo(kmo_despues$MSA))`), por encima de 0.6 (Tablas \@ref(tab:base-pca) y \@ref(tab:kmo-despues)).
+
+**Lo que observamos.** Al quitar `sugars` y `weight`, el KMO pasa de inaceptable a mediocre, ya por encima de 0.6, y ninguna variable queda por debajo de 0.5 (el mínimo es `r sprintf("%.2f", min(kmo_despues$MSAi))`). Bartlett sigue rechazando $H_0$: se eliminó la redundancia sin perder la correlación útil para el ACP. El costo es pequeño porque las otras variables ya explicaban cerca del 97% de esas dos.
+
+
+**Base del ACP:** `cereal_pca`, con `r nrow(cereal_pca)` cereales y `r ncol(cereal_pca)` variables (`r paste(colnames(cereal_pca), collapse = ", ")`).
+
+# Análisis de Componentes Principales (ACP)
+
+## Idea general
+
+El ACP crea nuevas variables, las **componentes principales**, que son combinaciones lineales de las variables originales. Cumplen tres cosas:
+
+* No están correlacionadas entre sí.
+* Están ordenadas: la primera recoge la mayor varianza posible, la segunda la mayor varianza que queda, y así sucesivamente.
+* Juntas conservan toda la varianza original, así que quedarse con las primeras resume los datos perdiendo poca información.
+
+Como las variables tienen unidades distintas, trabajamos con las variables estandarizadas $z_{ij} = (x_{ij} - \bar{x}_j)/s_j$; en las notas de clase esta transformación se llama *normalización* ($\mathbf{z} = \mathbf{D}^{-1}\tilde{\mathbf{x}}$). Hacer el ACP sobre los datos estandarizados es lo mismo que hacerlo sobre la matriz de correlaciones $\mathbf{R}$.
+
+## Cálculo de las componentes
+
+```{r pca-calculo, include=FALSE}
+X_pca <- cereal_pca
+n_pca <- nrow(X_pca)
+p_pca <- ncol(X_pca)
+
+# Variables estandarizadas
+Z_pca <- scale(X_pca)
+
+# Matriz de correlaciones y su descomposición espectral R = Gamma Lambda Gamma'
+R_pca <- cor(X_pca)
+a_pca <- eigen(R_pca, symmetric = TRUE)
+
+lambda_pca <- a_pca$values            # valores propios: varianza de cada componente
+G_pca      <- a_pca$vectors           # vectores propios (columnas de Gamma): coeficientes
+
+rownames(G_pca) <- colnames(X_pca)
+colnames(G_pca) <- paste0("CP", seq_len(p_pca))
+
+# Puntuaciones de los cereales: Y = Z Gamma
+Y_pca <- Z_pca %*% G_pca
+colnames(Y_pca) <- colnames(G_pca)
+nombres_pca     <- gsub("_", " ", cereal$name[!es_atipico])
+rownames(Y_pca) <- nombres_pca
+```
+
+Se descompone la matriz de correlaciones como $\mathbf{R} = \boldsymbol{\Gamma}\boldsymbol{\Lambda}\boldsymbol{\Gamma}^\top$:
+
+* Las columnas de $\boldsymbol{\Gamma}$ (vectores propios $\boldsymbol{\gamma}_{(j)}$) dan los **coeficientes** de cada componente.
+* Los valores propios $\lambda_1 \geq \dots \geq \lambda_p$ son las **varianzas** de las componentes.
+
+La componente $j$ es
+$$
+y_j = \boldsymbol{\gamma}_{(j)}^\top \mathbf{z} = \sum_{k=1}^{`r p_pca`} \gamma_{kj}\, z_k .
+$$
+
+```{r pca-vectores}
+kable(round(G_pca, 3), booktabs = TRUE,
+      caption = "Vectores propios de R: coeficientes de cada componente") |>
+  kable_styling(latex_options = c("hold_position", "scale_down"))
+```
+
+El signo de cada vector propio es arbitrario ($\boldsymbol{\gamma}_{(j)}$ y $-\boldsymbol{\gamma}_{(j)}$ son igual de válidos), así que al interpretar importan los signos de las variables *entre sí* dentro de una misma componente.
+
+Las dos primeras componentes son:
+
+```{r pca-ecuaciones, results='asis'}
+# Escribe la componente j como ecuación, con 4 términos por renglón para que quepa en la página
+ecuacion_cp <- function(j) {
+  coef      <- G_pca[, j]
+  variables <- rownames(G_pca)
+
+  terminos    <- sprintf("%+.3f\\,z_{\\mathrm{%s}}", coef, variables)
+  terminos[1] <- sprintf("%.3f\\,z_{\\mathrm{%s}}", coef[1], variables[1])   # sin + inicial
+
+  renglones <- split(terminos, ceiling(seq_along(terminos) / 4))
+  renglones <- sapply(renglones, paste, collapse = " ")
+  ecuacion  <- paste(renglones, collapse = " \\\\\n&\\quad ")
+
+  cat(paste0("$$\n\\begin{aligned}\n", "y_{", j, "} &= ", ecuacion,
+             "\n\\end{aligned}\n$$\n\n"))
+}
+
+ecuacion_cp(1)
+ecuacion_cp(2)
+```
+
+## Varianza explicada y selección de componentes
+
+La varianza total de las variables estandarizadas es $\operatorname{tr}(\mathbf{R}) = `r p_pca`$, y es igual a la suma de los valores propios. La componente $j$ explica el $\lambda_j / `r p_pca`$ de esa varianza.
+
+```{r pca-varianza}
+varianza_pca  <- 100 * lambda_pca / sum(lambda_pca)
+acumulada_pca <- cumsum(varianza_pca)
+
+tabla_varianza <- data.frame(
+  Componente = paste0("CP", seq_along(lambda_pca)),
+  Eigenvalor = lambda_pca,
+  Varianza   = varianza_pca,
+  Acumulada  = acumulada_pca
+)
+
+kable(tabla_varianza, digits = 2, row.names = FALSE, booktabs = TRUE, linesep = "",
+      col.names = c("Componente", "Valor propio", "Varianza (%)", "Acumulada (%)"),
+      caption = "Valores propios y varianza explicada") |>
+  kable_styling(latex_options = "hold_position")
+```
+
+```{r pca-seleccion, include=FALSE}
+n_cp     <- which(acumulada_pca >= 80)[1]    # mínimo de componentes para el 80%
+n_kaiser <- sum(lambda_pca > 1)              # criterio de Kaiser
+error_m  <- 100 - acumulada_pca[n_cp]        # varianza que se pierde al quedarnos con n_cp
+```
+
+Usamos dos criterios para decidir cuántas componentes conservar:
+
+* **80% de varianza acumulada:** el mínimo de componentes que explica al menos el 80%. Da **`r n_cp` componentes** (`r round(acumulada_pca[n_cp], 1)`%).
+* **Criterio de Kaiser:** conservar las componentes con $\lambda_j > 1$, porque cada variable estandarizada tiene varianza 1 y una componente con $\lambda_j < 1$ explica menos que una sola variable. Da **`r n_kaiser` componentes** (`r round(acumulada_pca[n_kaiser], 1)`%).
+
+Conservamos las **`r n_cp` componentes** del criterio del 80%. La varianza que se pierde (error de aproximación) es
+$$
+\frac{\sum_{j = m+1}^{p} \lambda_j}{\sum_{j=1}^{p} \lambda_j} = `r round(error_m, 1)`\% \quad (m = `r n_cp`).
+$$
+
+```{r pca-scree, fig.width=8, fig.height=4.2, out.width="90%", fig.align="center", fig.cap="Gráfica de sedimentación: valor propio de cada componente y porcentaje de varianza que explica. La línea punteada marca $\\lambda = 1$ (criterio de Kaiser)."}
+tabla_varianza$Componente <- factor(tabla_varianza$Componente,
+                                    levels = tabla_varianza$Componente)
+
+ggplot(tabla_varianza, aes(x = Componente, y = Eigenvalor)) +
+  geom_col(fill = "#A4C8EC") +
+  geom_line(aes(group = 1), color = "#1874CD") +
+  geom_point(color = "#1874CD", size = 1.8) +
+  geom_text(aes(label = sprintf("%.1f%%", Varianza)), vjust = -0.8, size = 3) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "firebrick") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(x = NULL, y = "Valor propio") +
+  theme_minimal()
+```
+
+**Lo que observamos.** Las tres primeras componentes tienen $\lambda > 1$ y a partir de la cuarta la gráfica se aplana. Kaiser sugiere `r n_kaiser` componentes (`r round(acumulada_pca[n_kaiser], 1)`%), pero para llegar al 80% hace falta la CP4, que agrega `r round(varianza_pca[4], 1)`%. Conservamos `r n_cp` componentes: reducimos de `r p_pca` variables a `r n_cp` y conservamos el `r round(acumulada_pca[n_cp], 1)`% de la información.
+
+
+## Importancia de las variables
+
+Para interpretar cada componente usamos la **carga** de cada variable: su correlación con la componente,
+$$
+\operatorname{Corr}(z_k, y_j) = \gamma_{kj}\sqrt{\lambda_j}.
+$$
+Una carga cercana a $\pm 1$ indica que la variable pesa mucho en esa componente; cercana a 0, que casi no participa. Incluimos `rating` como variable auxiliar: no entra al cálculo, solo ayuda a interpretar.
+
+```{r pca-cargas, fig.width=7, fig.height=5.5, out.width="80%", fig.align="center", fig.cap="Cargas: correlación de cada variable con cada componente seleccionada. La última fila es rating, variable auxiliar que no interviene en el cálculo."}
+k_sel <- seq_len(n_cp)
+
+# Cargas: gamma_kj * sqrt(lambda_j)
+cargas <- sweep(G_pca[, k_sel, drop = FALSE], 2, sqrt(lambda_pca[k_sel]), "*")
+
+# rating como variable auxiliar: su correlación con las puntuaciones
+cor_rating   <- cor(rating_sin_atip, Y_pca[, k_sel, drop = FALSE])
+tabla_cargas <- rbind(cargas, "rating (aux.)" = as.vector(cor_rating))
+
+corrplot(tabla_cargas, method = "color", col = COL2("RdBu", 200),
+         addCoef.col = "black", number.cex = 0.75,
+         tl.col = "black", tl.srt = 0, tl.cex = 0.85, cl.cex = 0.75,
+         cl.align.text = "l", mar = c(0, 0, 0, 0))
+abline(h = 1.5, lwd = 2)   # separa rating (auxiliar) de las variables del ACP
+```
+
+**Lo que observamos.** Los signos de cada componente son arbitrarios; lo que importa es qué variables van juntas y cuáles en sentido opuesto.
+
+* **CP1 (`r round(varianza_pca[1], 1)`%), fibra contra volumen:** `fiber` (`r sprintf("%.2f", cargas["fiber", 1])`), `potass` (`r sprintf("%.2f", cargas["potass", 1])`) y `protein` (`r sprintf("%.2f", cargas["protein", 1])`) en un extremo; `cups` (`r sprintf("%.2f", cargas["cups", 1])`) y `carbo` (`r sprintf("%.2f", cargas["carbo", 1])`) en el otro. Separa los cereales integrales de salvado de los cereales inflados con mucho volumen por porción. `rating` va del lado de la fibra.
+* **CP2 (`r round(varianza_pca[2], 1)`%), energía y sodio:** `calories` (`r sprintf("%.2f", cargas["calories", 2])`), `sodium` (`r sprintf("%.2f", cargas["sodium", 2])`), `fat` (`r sprintf("%.2f", cargas["fat", 2])`) y `vitamins` (`r sprintf("%.2f", cargas["vitamins", 2])`) van juntas: cereales más calóricos, salados y fortificados. `rating` va en sentido opuesto (`r sprintf("%.2f", tabla_cargas["rating (aux.)", 2])`).
+* **CP3 (`r round(varianza_pca[3], 1)`%), grasa contra carbohidratos:** `fat` (`r sprintf("%.2f", cargas["fat", 3])`) frente a `carbo` (`r sprintf("%.2f", cargas["carbo", 3])`).
+* **CP4 (`r round(varianza_pca[4], 1)`%), vitaminas:** la domina `vitamins` (`r sprintf("%.2f", cargas["vitamins", 4])`), en sentido opuesto a `carbo` (`r sprintf("%.2f", cargas["carbo", 4])`).
+
+
+## Biplot
+
+El biplot dibuja en un mismo plano (las dos primeras componentes) a los cereales y a las variables:
+
+* **Puntos (cereales):** sus puntuaciones estandarizadas, $y_j / \sqrt{\lambda_j}$. La distancia entre dos puntos aproxima la distancia de Mahalanobis entre esos cereales.
+* **Flechas (variables):** sus cargas en las dos componentes. El ángulo entre dos flechas refleja su correlación: ángulo pequeño, correlación positiva; cercano a 90°, poca correlación; opuestas, correlación negativa. Para que se vean junto a los puntos, todas las flechas se multiplican por una misma constante, lo que no cambia sus ángulos ni su tamaño relativo.
+* Un cereal ubicado hacia donde apunta una flecha tiene valores altos en esa variable.
+
+```{r pca-biplot, fig.width=8, fig.height=7.5, out.width="100%", fig.align="center", fig.cap="Biplot de las dos primeras componentes. Puntos: cereales (puntuaciones estandarizadas); flechas azules: cargas de las variables (multiplicadas por una constante común); flecha punteada: rating (auxiliar)."}
+puntos <- data.frame(F1 = Y_pca[, 1] / sqrt(lambda_pca[1]),
+                     F2 = Y_pca[, 2] / sqrt(lambda_pca[2]),
+                     cereal = nombres_pca)
+
+flechas <- data.frame(variable = rownames(tabla_cargas),
+                      C1 = tabla_cargas[, 1], C2 = tabla_cargas[, 2],
+                      auxiliar = rownames(tabla_cargas) == "rating (aux.)")
+
+# Misma constante para todas las flechas (no cambia ángulos): ~80% del rango de los puntos
+k_flechas  <- 0.8 * max(abs(puntos[, c("F1", "F2")])) / max(abs(flechas[, c("C1", "C2")]))
+flechas$C1 <- k_flechas * flechas$C1
+flechas$C2 <- k_flechas * flechas$C2
+
+ggplot() +
+  geom_hline(yintercept = 0, color = "grey80") +
+  geom_vline(xintercept = 0, color = "grey80") +
+  geom_point(data = puntos, aes(F1, F2), color = "grey40", size = 1.3) +
+  ggrepel::geom_text_repel(data = puntos, aes(F1, F2, label = cereal),
+                           size = 2.2, color = "grey35", max.overlaps = 20, seed = 1) +
+  geom_segment(data = flechas, aes(x = 0, y = 0, xend = C1, yend = C2, linetype = auxiliar),
+               color = "#1874CD", arrow = arrow(length = unit(0.18, "cm"))) +
+  ggrepel::geom_text_repel(data = flechas, aes(C1, C2, label = variable),
+                           color = "#0B4F8A", size = 3.3, fontface = "bold", seed = 1) +
+  scale_linetype_manual(values = c(`FALSE` = "solid", `TRUE` = "dashed"), guide = "none") +
+  labs(x = sprintf("CP1 (%.1f%%)", varianza_pca[1]),
+       y = sprintf("CP2 (%.1f%%)", varianza_pca[2])) +
+  coord_equal() +
+  theme_minimal()
+```
+
+**Lo que observamos.** Hacia donde apuntan `fiber`, `potass` y `protein` están los cereales de salvado (`All-Bran`, `100% Bran`, `Post Nat. Raisin Bran`); en dirección de `cups` y `carbo`, los cereales inflados de maíz y arroz (`Kix`, `Rice Chex`, `Corn Chex`). Hacia `calories`, `sodium`, `fat` y `vitamins` quedan los más calóricos y fortificados (`Just Right Fruit & Nut`, `Mueslix Crispy Blend`, `Total Corn Flakes`), y en el extremo opuesto `Puffed Rice` y `Puffed Wheat`, que casi no tienen calorías ni sodio. Las flechas de `fiber` y `potass` casi se enciman porque su correlación es muy alta. La flecha de `rating` apunta hacia los cereales con más fibra y menos calorías y sodio: esos son los mejor calificados.
+
+
+## Matriz de datos del ACP
+
+Las puntuaciones de los cereales en las componentes se obtienen con
+$$
+\mathbf{Y} = \mathbf{Z}\boldsymbol{\Gamma},
+$$
+donde $\mathbf{Z}$ son los datos estandarizados. Cada renglón es un cereal descrito con las nuevas variables. La Tabla \@ref(tab:pca-puntuaciones) es la matriz de datos del ACP con las `r n_cp` componentes seleccionadas.
+
+```{r pca-puntuaciones}
+tabla_puntuaciones <- data.frame(Cereal = nombres_pca, Y_pca[, k_sel, drop = FALSE],
+                                 check.names = FALSE)
+
+kable(tabla_puntuaciones, digits = 3, row.names = FALSE, booktabs = TRUE,
+      longtable = TRUE, linesep = "",
+      caption = "Matriz de datos del ACP: puntuaciones de los cereales en las componentes seleccionadas") |>
+  kable_styling(latex_options = "repeat_header", font_size = 9,
+                repeat_header_text = "(continuación)")
+```
+
+# Cierre de Cereals: flujo de decisiones
+
+1. **Datos.** `r nrow(cereal)` cereales; usamos las `r length(vars_cereal)` variables numéricas.
+2. **Datos faltantes.** `r sum(is.na(cereal_num))` valores faltantes (`r round(100 * mean(is.na(cereal_num)), 2)`%) en 3 cereales. Los imputamos con la **mediana**, robusta a valores extremos.
+3. **Correlación.** La imputación casi no cambia $\mathbf{R}$. `rating` resultó ser una combinación lineal exacta de las variables nutricionales en los datos sin imputar ($R^2$ = `r sprintf("%.4f", dep[1, "r2"])`), así que la **excluimos** y la usamos solo como variable auxiliar.
+4. **Escala.** `sodium` y `potass` concentraban el `r round(pct_sp, 1)`% de la varianza total por estar en miligramos. **Estandarizamos**, lo que equivale a hacer el ACP sobre $\mathbf{R}$.
+5. **Atípicos.** Con la distancia de Mahalanobis y el umbral $\chi^2_{11;\,0.975}$ eliminamos **`r n_atip` cereales**; quedaron `r nrow(cereal_sin_atip)`.
+6. **Bartlett y KMO.** Hay correlación (Bartlett), pero el KMO era `r sprintf("%.2f", kmo_antes$MSA)` (inaceptable) por variables redundantes. Al eliminar **`r paste(eliminadas, collapse = " y ")`**, subió a `r sprintf("%.2f", kmo_despues$MSA)`. La base final tiene `r ncol(cereal_pca)` variables.
+7. **ACP.** Conservamos **`r n_cp` componentes**, que explican el `r round(acumulada_pca[n_cp], 1)`% de la varianza: fibra contra volumen (CP1), energía y sodio (CP2), grasa contra carbohidratos (CP3) y vitaminas (CP4). Los cereales mejor calificados son los de más fibra y menos calorías y sodio.
+
+\newpage{}
+
+# -Parte 2: Estudiantes ahora exáminamos la base de datos `student-scores.csv`
+
+La base contiene `r nrow(student)` estudiantes y `r ncol(student)` variables: datos de identificación, características del estudiante, hábitos de estudio y calificaciones de siete materias. La Tabla \@ref(tab:tab-student) describe las variables.
+
+```{r tab-student}
+tabla_student <- data.frame(
+  Variable = names(student),
+  Tipo_R   = sapply(student, class),
+  Descripcion = c(
+    "Identificador del estudiante", "Nombre", "Apellido", "Correo electrónico", "Género",
+    "¿Trabaja medio tiempo?", "Días de ausencia",
+    "¿Realiza actividades extracurriculares?", "Horas de estudio autónomo por semana",
+    "Carrera a la que aspira", "Calificación en matemáticas", "Calificación en historia",
+    "Calificación en física", "Calificación en química", "Calificación en biología",
+    "Calificación en inglés", "Calificación en geografía"
+  ),
+  Clasificacion = c(
+    rep("Identificador", 4), "Cualitativa nominal", "Cualitativa dicotómica",
+    "Cuantitativa discreta", "Cualitativa dicotómica", "Cuantitativa discreta",
+    "Cualitativa nominal", rep("Cuantitativa discreta", 7)
+  ),
+  row.names = NULL
+)
+
+filas_num_st <- grep("Cuantitativa", tabla_student$Clasificacion)
+
+kable(tabla_student, booktabs = TRUE, linesep = "",
+      col.names = c("Variable", "Tipo en R", "Descripción", "Clasificación"),
+      caption = "Variables de la base Student Scores. En verde, las variables numéricas que se usan en el análisis.") |>
+  kable_styling(latex_options = c("hold_position", "scale_down")) |>
+  row_spec(filas_num_st, background = "#DFF0E0")
+```
+
+Usamos las **9 variables numéricas**: `absence_days`, `weekly_self_study_hours` y las siete calificaciones. `id` es numérica, pero es una etiqueta y no una medición, así que no entra al análisis.
+
+## Estadísticas descriptivas
+
+```{r desc-student}
+vars_student <- c("absence_days", "weekly_self_study_hours",
+                  "math_score", "history_score", "physics_score",
+                  "chemistry_score", "biology_score", "english_score",
+                  "geography_score")
+student_num <- student[, vars_student]
+
+desc_student <- psych::describe(student_num, quant = c(.25, .75))
+desc_student$cv <- 100 * desc_student$sd / desc_student$mean
+desc_student <- desc_student[, c("n", "mean", "sd", "cv", "min", "Q0.25",
+                                 "median", "Q0.75", "max", "skew", "kurtosis")]
+
+kable(desc_student, digits = 2, booktabs = TRUE, linesep = "",
+      col.names = c("n", "Media", "D.E.", "CV (%)", "Mín", "Q1",
+                    "Mediana", "Q3", "Máx", "Asim.", "Curt."),
+      caption = "Estadísticas descriptivas de las variables numéricas de Student Scores. La curtosis es el exceso de curtosis (0 para la normal).") |>
+  kable_styling(latex_options = c("hold_position", "scale_down"))
+
+medias_calif <- colMeans(student_num[, grepl("_score$", vars_student)])
+```
+
+```{r hist-student, fig.width=9, fig.height=6.5, out.width="100%", fig.cap="Histogramas de las variables numéricas de Student Scores"}
+# Ancho de barra según la escala de cada variable
+anchos_st <- c(absence_days = 1, weekly_self_study_hours = 2,
+               setNames(rep(5, 7), vars_student[3:9]))
+
+student_largo <- student_num |>
+  pivot_longer(everything(), names_to = "variable", values_to = "valor") |>
+  mutate(variable = factor(variable, levels = vars_student))
+
+ggplot(student_largo, aes(x = valor)) +
+  lapply(vars_student, function(v)
+    geom_histogram(data = student_largo[student_largo$variable == v, ],
+                   binwidth = anchos_st[[v]], center = 0,
+                   fill = "#1874CD", color = "white")) +
+  facet_wrap(~ variable, scales = "free", ncol = 3) +
+  labs(x = NULL, y = "Frecuencia") +
+  theme_minimal(base_size = 10) +
+  theme(strip.text = element_text(face = "bold"))
+```
+
+**Lo que observamos.** `absence_days` está sesgada a la derecha (asimetría `r sprintf("%.2f", desc_student["absence_days", "skew"])`): la mayoría falta pocos días y unos cuantos faltan mucho. `weekly_self_study_hours` es irregular: un grupo grande estudia 5 horas o menos (`r round(100 * mean(student_num$weekly_self_study_hours <= 5), 1)`%), otro se reparte entre 14 y 35 horas, y casi nadie estudia más de 35 (`r round(100 * mean(student_num$weekly_self_study_hours > 35), 1)`%). Las calificaciones tienen medias muy parecidas, entre `r round(min(medias_calif), 1)` y `r round(max(medias_calif), 1)`, y están sesgadas hacia la izquierda: se concentran en calificaciones altas, con una cola de calificaciones bajas. La más sesgada es `math_score` (asimetría `r sprintf("%.2f", desc_student["math_score", "skew"])`).
+
+## Datos faltantes
+
+```{r faltantes-student}
+n_na_st      <- sum(is.na(student))
+n_vacias_st  <- sum(sapply(student, function(x) sum(trimws(as.character(x)) == "", na.rm = TRUE)))
+n_unknown_st <- sum(student$career_aspiration == "Unknown", na.rm = TRUE)
+```
+
+La base no tiene valores faltantes: hay `r n_na_st` valores `NA` y `r n_vacias_st` celdas vacías. **No se requiere imputación.**
+
+## Análisis de correlación
+
+```{r cor-student, fig.width=7, fig.height=6, out.width="75%", fig.align="center", fig.cap="Matriz de correlaciones de Pearson de Student Scores"}
+R_st <- cor(student_num)
+
+etiquetas_st <- c("Ausencias", "Horas de estudio", "Matemáticas", "Historia", "Física",
+                  "Química", "Biología", "Inglés", "Geografía")
+R_st_graf <- R_st
+dimnames(R_st_graf) <- list(etiquetas_st, etiquetas_st)
+
+corrplot(R_st_graf, method = "color", type = "lower", diag = FALSE,
+         col = COL2("RdBu", 200), addCoef.col = "black", number.cex = 0.7,
+         tl.col = "black", tl.srt = 40, tl.cex = 0.85, cl.cex = 0.75)
+
+r_max_st <- max(abs(R_st[upper.tri(R_st)]))
+```
+
+**Lo que observamos.** Las correlaciones son **débiles**: la más fuerte es la de horas de estudio con matemáticas ($r$ = `r sprintf("%.2f", R_st["weekly_self_study_hours", "math_score"])`) y casi todas las demás están por debajo de 0.2 en valor absoluto. Las horas de estudio se relacionan positivamente con todas las calificaciones, y las ausencias negativamente con las horas de estudio ($r$ = `r sprintf("%.2f", R_st["absence_days", "weekly_self_study_hours"])`) y con matemáticas ($r$ = `r sprintf("%.2f", R_st["absence_days", "math_score"])`). Entre materias casi no hay relación. Ninguna variable es combinación lineal de las demás ($|\mathbf{R}|$ = `r sprintf("%.3f", det(R_st))`), así que no hay que excluir variables como `rating` en Cereals.
+
+## Problemas de escala
+
+```{r escala-student}
+S_st <- cov(student_num)
+pct_traza_st <- 100 * diag(S_st) / sum(diag(S_st))
+
+kable(data.frame(Unidad    = c("días", "horas/semana", rep("puntos", 7)),
+                 Varianza  = diag(S_st),
+                 DE        = sqrt(diag(S_st)),
+                 Pct_traza = pct_traza_st),
+      digits = 2, booktabs = TRUE, linesep = "",
+      col.names = c("Unidad", "Varianza", "D.E.", "% de tr(S)"),
+      caption = "Varianza de cada variable de Student Scores y su aporte a la varianza total") |>
+  kable_styling(latex_options = "hold_position")
+```
+
+El problema de escala es menor que en Cereals: las siete calificaciones están en puntos y tienen varianzas parecidas (aportan entre `r round(min(pct_traza_st[3:9]), 1)`% y `r round(max(pct_traza_st[3:9]), 1)`% de $\operatorname{tr}(\mathbf{S})$ cada una). En cambio, `absence_days` aporta solo el `r round(pct_traza_st["absence_days"], 1)`% por estar medida en días, así que un ACP sobre $\mathbf{S}$ prácticamente la ignoraría. Por eso, **estandarizamos**: el ACP se hace sobre $\mathbf{R}$ y cada variable aporta el mismo `r round(100 / ncol(student_num), 1)`% de la varianza total.
+
+```{r escala-boxplots-st, fig.width=9, fig.height=4, out.width="100%", fig.cap="Distribución de las variables de Student Scores en escala original y estandarizada"}
+escalas_st <- bind_rows(
+  pivot_longer(as.data.frame(student_num), everything(),
+               names_to = "variable", values_to = "valor") |> mutate(escala = "Original"),
+  pivot_longer(as.data.frame(scale(student_num)), everything(),
+               names_to = "variable", values_to = "valor") |> mutate(escala = "Estandarizada")
+) |>
+  mutate(escala   = factor(escala, levels = c("Original", "Estandarizada")),
+         variable = factor(variable, levels = rev(vars_student)))
+
+ggplot(escalas_st, aes(x = valor, y = variable)) +
+  geom_boxplot(fill = "#A4C8EC", outlier.size = 0.6) +
+  facet_wrap(~ escala, scales = "free_x") +
+  labs(x = NULL, y = NULL) +
+  theme_bw(base_size = 10)
+```
+
+**Lo que observamos.** En la escala original las ausencias y las horas de estudio quedan comprimidas junto a las calificaciones; al estandarizar, todas quedan centradas en 0 con dispersión comparable. Las calificaciones de matemáticas y biología muestran los valores bajos más extremos.
+
+## Atípicos multivariados: distancia de Mahalanobis
+
+Calculamos $D_i^2 = (\mathbf{x}_i - \bar{\mathbf{x}})^\top \mathbf{S}^{-1} (\mathbf{x}_i - \bar{\mathbf{x}})$ con las nueve variables y marcamos como atípico a todo estudiante con $D_i^2 > \chi^2_{9;\,0.975}$.
+
+```{r mah-st, fig.width=9, fig.height=3.8, out.width="100%", fig.cap="Distancia de Mahalanobis al cuadrado de cada estudiante. La línea punteada es el umbral; en rojo, los estudiantes que lo superan."}
+D2_st      <- mahalanobis(student_num, colMeans(student_num), S_st)
+p_st       <- ncol(student_num)
+n_st       <- nrow(student_num)
+umbral_st  <- qchisq(0.975, df = p_st)
+es_atip_st <- D2_st > umbral_st
+n_atip_st  <- sum(es_atip_st)
+
+ggplot(data.frame(i = seq_len(n_st), D2 = D2_st, atipico = es_atip_st), aes(i, D2)) +
+  geom_point(aes(color = atipico), size = 0.7, alpha = 0.7) +
+  geom_hline(yintercept = umbral_st, linetype = "dashed", color = "firebrick") +
+  annotate("text", x = n_st, y = umbral_st, label = paste0("umbral = ", round(umbral_st, 2)),
+           hjust = 1, vjust = -0.6, size = 3.2, color = "firebrick") +
+  scale_color_manual(values = c(`FALSE` = "grey60", `TRUE` = "firebrick"), guide = "none") +
+  labs(x = "Estudiante (orden de la base)", y = expression(D^2)) +
+  theme_minimal()
+```
+
+```{r perfil-atip-st}
+# Perfil promedio (en desviaciones estándar) de los atípicos y del resto
+Z_st <- scale(student_num)
+perfil_st <- rbind("Atípicos" = colMeans(Z_st[es_atip_st, ]),
+                   "Resto"    = colMeans(Z_st[!es_atip_st, ]))
+colnames(perfil_st) <- etiquetas_st
+
+kable(perfil_st, digits = 2, booktabs = TRUE,
+      caption = "Media estandarizada de cada variable en los estudiantes atípicos y en el resto") |>
+  kable_styling(latex_options = c("hold_position", "scale_down"))
+```
+
+**Lo que observamos.** `r n_atip_st` de los `r n_st` estudiantes (`r round(100 * n_atip_st / n_st, 1)`%) superan el umbral de `r round(umbral_st, 2)`, muy cerca de los `r round(0.025 * n_st)` que esperaríamos por azar: a diferencia de Cereals, no hay un exceso de atípicos. Su perfil (Tabla \@ref(tab:perfil-atip-st)) es el de estudiantes con más ausencias, menos horas de estudio y alguna calificación muy baja, sobre todo en matemáticas. Por consistencia con Cereals los eliminamos.
+
+```{r student-sin-atip}
+student_sin_atip <- student_num[!es_atip_st, ]
+```
+
+**Base sin atípicos:** `student_sin_atip`, con `r nrow(student_sin_atip)` estudiantes y `r ncol(student_sin_atip)` variables.
+
+## ¿Es adecuado aplicar ACP? Bartlett y KMO
+
+El ACP solo reduce la dimensión si las variables **comparten información**, es decir, si están correlacionadas; así, pocas componentes pueden resumir a muchas variables. Antes de aplicarlo respondemos dos preguntas, igual que en Cereals:
+
+1. **Bartlett: ¿hay correlación entre las variables?** Contrasta $H_0: \mathbf{R} = \mathbf{I}$ (variables incorrelacionadas) contra $H_a: \mathbf{R} \neq \mathbf{I}$. Si rechazamos $H_0$, existe correlación.
+2. **KMO: ¿esa correlación es común a varias variables?** Compara cada correlación con la correlación parcial (la que queda al quitar el efecto de las demás variables). Si la relación entre dos variables se explica por las otras, la parcial es pequeña y el KMO se acerca a 1. Pedimos KMO $\geq 0.6$, global y por variable.
+
+```{r adecuacion-st}
+bart_st <- bartlett(student_sin_atip)          # función definida en Cereals
+kmo_st  <- psych::KMO(cor(student_sin_atip))
+
+kable(data.frame(
+        Prueba     = c("Bartlett", "KMO"),
+        Pregunta   = c("¿Hay correlación?", "¿La correlación es común?"),
+        Resultado  = c(sprintf("Chi-cuadrada = %.1f, gl = %d, valor p = %s",
+                               bart_st["chi2"], as.integer(bart_st["gl"]),
+                               formatC(bart_st["p"], format = "e", digits = 1)),
+                       sprintf("Global = %.2f (%s); mínimo por variable = %.2f",
+                               kmo_st$MSA, tolower(categoria_kmo(kmo_st$MSA)),
+                               min(kmo_st$MSAi))),
+        Conclusion = c("Se rechaza H0: sí hay correlación",
+                       "Adecuado: no se elimina ninguna variable")),
+      col.names = c("Prueba", "Pregunta", "Resultado", "Conclusión"),
+      booktabs = TRUE, row.names = FALSE, linesep = "",
+      caption = "Prueba de Bartlett e índice KMO (base sin atípicos)") |>
+  kable_styling(latex_options = c("hold_position", "scale_down"))
+```
+
+**Lo que observamos.** Las dos pruebas permiten aplicar el ACP. Hay que leer Bartlett con cuidado: con `r nrow(student_sin_atip)` estudiantes rechaza $H_0$ aun con correlaciones débiles como las de la Figura \@ref(fig:cor-student), así que solo nos dice que *existe* correlación, no que sea fuerte. El KMO de `r sprintf("%.2f", kmo_st$MSA)` indica que esa correlación sí es compartida y ninguna variable baja de 0.6. Por eso, a diferencia de Cereals (KMO inicial de `r sprintf("%.2f", kmo_antes$MSA)`), **conservamos las nueve variables**.
+
+## Análisis de Componentes Principales
+
+**Idea.** Construimos nuevas variables, las componentes $Y_j = \boldsymbol{\gamma}_j^\top \mathbf{z}$, combinaciones lineales de las nueve variables estandarizadas, que no están correlacionadas entre sí y que capturan la mayor varianza posible. Se obtienen de $\mathbf{R} = \boldsymbol{\Gamma}\boldsymbol{\Lambda}\boldsymbol{\Gamma}^\top$: el vector propio $\boldsymbol{\gamma}_j$ da los pesos de la componente $j$ y el valor propio $\lambda_j$ es su varianza. Como trabajamos con $\mathbf{R}$, la varianza total es $\sum_j \lambda_j = `r p_st`$ (cada variable aporta 1); por eso una componente con $\lambda_j > 1$ resume más que una sola variable original.
+
+```{r pca-st}
+X_pca_st <- student_sin_atip
+Z_pca_st <- scale(X_pca_st)
+eig_st   <- eigen(cor(X_pca_st), symmetric = TRUE)
+
+lambda_st <- eig_st$values
+G_st      <- eig_st$vectors
+# El signo de cada vector propio es arbitrario (gamma y -gamma son igualmente válidos).
+# Lo orientamos para que la suma de sus pesos sea positiva: así, en la CP1, un valor
+# alto corresponde a más horas de estudio y mejores calificaciones.
+G_st <- sweep(G_st, 2, sign(colSums(G_st)), "*")
+dimnames(G_st) <- list(vars_student, paste0("CP", seq_len(p_st)))
+
+Y_st <- Z_pca_st %*% G_st                     # puntuaciones: Y = Z Gamma
+colnames(Y_st) <- colnames(G_st)
+
+var_st  <- 100 * lambda_st / sum(lambda_st)
+acum_st <- cumsum(var_st)
+n80_st  <- which(acum_st >= 80)[1]
+nk_st   <- sum(lambda_st > 1)
+
+kable(rbind("Valor propio"  = lambda_st,
+            "Varianza (%)"  = var_st,
+            "Acumulada (%)" = acum_st) |> `colnames<-`(colnames(G_st)),
+      digits = 2, booktabs = TRUE,
+      caption = "Valores propios y varianza explicada del ACP de Student Scores") |>
+  kable_styling(latex_options = c("hold_position", "scale_down"))
+```
+
+```{r scree-st, fig.width=8, fig.height=3.6, out.width="85%", fig.align="center", fig.cap="Gráfica de sedimentación de Student Scores. La línea punteada marca $\\lambda = 1$ (criterio de Kaiser)."}
+scree_st <- data.frame(CP = factor(colnames(G_st), levels = colnames(G_st)),
+                       lambda = lambda_st, var = var_st)
+
+ggplot(scree_st, aes(CP, lambda)) +
+  geom_col(fill = "#A4C8EC") +
+  geom_line(aes(group = 1), color = "#1874CD") +
+  geom_point(color = "#1874CD", size = 1.8) +
+  geom_text(aes(label = sprintf("%.1f%%", var)), vjust = -0.8, size = 3) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "firebrick") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(x = NULL, y = "Valor propio") +
+  theme_minimal()
+```
+
+**¿Cuántas componentes conservamos?** La Figura \@ref(fig:scree-st) muestra una sola componente que destaca: la CP1, con $\lambda_1 = `r sprintf("%.2f", lambda_st[1])`$, resume lo que resumirían unas dos variables (`r round(var_st[1], 1)`%). De la CP2 en adelante los valores propios rondan 1: cada una explica casi lo mismo que una variable original, así que resumen muy poco.
+
+* El **criterio del 80%** pediría `r n80_st` de las `r p_st` componentes: casi no reduce la dimensión.
+* El **criterio de Kaiser** ($\lambda_j > 1$) conserva **`r nk_st` componentes**, que explican el `r round(acum_st[nk_st], 1)`% de la varianza. Es el que usamos.
+
+Que el porcentaje sea bajo no es un error: las variables comparten poca información (correlaciones débiles), y el ACP solo puede resumir lo que comparten.
+
+**¿Qué representa cada componente?** Lo leemos en las **cargas**, que son la correlación entre cada variable y cada componente, $\operatorname{corr}(Z_k, Y_j) = \gamma_{kj}\sqrt{\lambda_j}$. Una carga grande en valor absoluto indica que la variable pesa mucho en esa componente.
+
+```{r cargas-st, fig.width=6, fig.height=4.8, out.width="65%", fig.align="center", fig.cap="Cargas (correlación de cada variable con las componentes seleccionadas) en Student Scores"}
+cargas_st <- sweep(G_st[, seq_len(nk_st), drop = FALSE], 2, sqrt(lambda_st[seq_len(nk_st)]), "*")
+cargas_st_graf <- cargas_st
+rownames(cargas_st_graf) <- etiquetas_st
+
+corrplot(cargas_st_graf, method = "color", col = COL2("RdBu", 200),
+         addCoef.col = "black", number.cex = 0.8,
+         tl.col = "black", tl.srt = 0, tl.cex = 0.85, cl.cex = 0.7,
+         cl.align.text = "l", mar = c(0, 0, 0, 0))
+```
+
+**Lo que observamos** (Figura \@ref(fig:cargas-st)):
+
+* **CP1, dedicación y rendimiento (`r round(var_st[1], 1)`%).** Todas las cargas de las calificaciones y de las horas de estudio son positivas, y la de las ausencias es negativa (`r sprintf("%.2f", cargas_st["absence_days", 1])`). La variable que más pesa son las horas de estudio (`r sprintf("%.2f", cargas_st["weekly_self_study_hours", 1])`), y tiene sentido: en la matriz de correlaciones es la única que se relaciona con todas las demás, mientras que las materias casi no se relacionan entre sí. Un estudiante con CP1 alta estudia más, falta menos y tiene mejores calificaciones; con CP1 baja, lo contrario.
+* **CP2 y CP3 (`r round(var_st[2], 1)`% y `r round(var_st[3], 1)`%).** Son contrastes entre materias: la CP2 separa física, biología y geografía de matemáticas e historia; la CP3, inglés, geografía e historia de física. Sus cargas son moderadas (a lo más `r sprintf("%.2f", max(abs(cargas_st[, 2:3])))`) y sus $\lambda$ apenas pasan de 1, así que no les damos una interpretación fuerte: **la información relevante de esta base está en la CP1.**
+
+```{r biplot-st, fig.width=7, fig.height=6, out.width="75%", fig.align="center", fig.cap="Biplot de las dos primeras componentes de Student Scores. Puntos: estudiantes (puntuaciones estandarizadas); flechas: cargas de las variables (multiplicadas por una constante común)."}
+puntos_st <- data.frame(F1 = Y_st[, 1] / sqrt(lambda_st[1]),
+                        F2 = Y_st[, 2] / sqrt(lambda_st[2]))
+k_st <- 0.8 * max(abs(puntos_st)) / max(abs(cargas_st[, 1:2]))
+flechas_st <- data.frame(variable = etiquetas_st,
+                         C1 = k_st * cargas_st[, 1], C2 = k_st * cargas_st[, 2])
+
+ggplot() +
+  geom_hline(yintercept = 0, color = "grey80") +
+  geom_vline(xintercept = 0, color = "grey80") +
+  geom_point(data = puntos_st, aes(F1, F2), color = "grey50", size = 0.6, alpha = 0.35) +
+  geom_segment(data = flechas_st, aes(x = 0, y = 0, xend = C1, yend = C2),
+               color = "#1874CD", arrow = arrow(length = unit(0.18, "cm"))) +
+  ggrepel::geom_text_repel(data = flechas_st, aes(C1, C2, label = variable),
+                           color = "#0B4F8A", size = 3.3, fontface = "bold", seed = 1) +
+  labs(x = sprintf("CP1 (%.1f%%)", var_st[1]), y = sprintf("CP2 (%.1f%%)", var_st[2])) +
+  coord_equal() +
+  theme_minimal()
+```
+
+**Cómo leer el biplot** (Figura \@ref(fig:biplot-st)). Cada punto es un estudiante y cada flecha una variable. Una flecha que apunta a la derecha indica que la variable crece con la CP1, y el ángulo entre dos flechas refleja su correlación: ángulo pequeño, correlación positiva; cercano a 90°, casi nula; opuesto, negativa.
+
+**Lo que observamos.** Las horas de estudio y las calificaciones apuntan a la derecha y las ausencias a la izquierda: los estudiantes de la derecha son los más dedicados y con mejores calificaciones. Las flechas de las materias se abren hacia arriba y hacia abajo (CP2), con ángulos amplios entre sí, porque las materias casi no están correlacionadas. La nube de puntos es redonda y sin grupos: no hay tipos de estudiantes bien diferenciados, solo un gradiente de rendimiento a lo largo de la CP1.
+
+**Matriz de datos del ACP.** Las puntuaciones $\mathbf{Y} = \mathbf{Z}\boldsymbol{\Gamma}$ de los `r nrow(Y_st)` estudiantes en las `r nk_st` componentes quedan guardadas en `Y_st`; la Tabla \@ref(tab:puntuaciones-st) muestra las diez primeras. Por ejemplo, una CP1 positiva indica un estudiante por encima del promedio en dedicación y rendimiento.
+
+```{r puntuaciones-st}
+kable(data.frame(ID = student$id[!es_atip_st], Y_st[, seq_len(nk_st), drop = FALSE],
+                 check.names = FALSE)[1:10, ],
+      digits = 3, booktabs = TRUE, row.names = FALSE,
+      caption = "Puntuaciones de los primeros diez estudiantes en las componentes seleccionadas") |>
+  kable_styling(latex_options = "HOLD_position")
+```
+
+## Cierre de Student Scores: flujo de decisiones
+
+1. **Datos.** `r nrow(student)` estudiantes; usamos las `r ncol(student_num)` variables numéricas.
+2. **Datos faltantes.** No hay; solo la categoría `Unknown` en una variable cualitativa que no entra al análisis. Sin imputación.
+3. **Correlación.** Correlaciones débiles (máximo `r sprintf("%.2f", r_max_st)`, horas de estudio con matemáticas) y sin dependencias lineales: se conservan las nueve variables.
+4. **Escala.** `absence_days` aportaba solo el `r round(pct_traza_st["absence_days"], 1)`% de la varianza total. **Estandarizamos** (ACP sobre $\mathbf{R}$).
+5. **Atípicos.** Mahalanobis con $\chi^2_{9;\,0.975}$ marcó `r n_atip_st` estudiantes (cerca de lo esperado por azar); los eliminamos y quedaron `r nrow(student_sin_atip)`.
+6. **Bartlett y KMO.** Hay correlación y el KMO es `r sprintf("%.2f", kmo_st$MSA)` (`r tolower(categoria_kmo(kmo_st$MSA))`): no hace falta eliminar variables.
+7. **ACP.** Con Kaiser conservamos **`r nk_st` componentes** (`r round(acum_st[nk_st], 1)`%). La CP1 resume la dedicación y el rendimiento general; las demás son contrastes débiles entre materias. A diferencia de Cereals, el ACP reduce poco la dimensión porque las variables comparten poca información.
